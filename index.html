@@ -826,7 +826,7 @@
       <div class="rule-section">
         <div class="rule-h"><span class="n">8</span>กระดานอันดับในแดชบอร์ด</div>
         <ul class="rule-list">
-          <li>อันดับสังกัด — วัดด้วย EXP ซีซันรวมของสังกัด (เช่น EXP SS1) แถบสีแยกส่วนที่มาจากปั่นและวิ่ง รีเซ็ตเมื่อขึ้นซีซันใหม่</li>
+          <li>อันดับสังกัด (หน้าแดชบอร์ด) — วัดด้วย EXP รวมของสังกัดตั้งแต่เริ่มเกม ไม่รีเซ็ต แถบสีแยกส่วนที่มาจากปั่นและวิ่ง · อันดับสังกัดของแต่ละซีซัน (เช่น EXP SS1) ดูได้ที่แท็บ SS1</li>
           <li>อันดับบุคคล (ปั่น/วิ่ง) — วัดด้วยระยะทางสะสมรวม</li>
           <li>สัปดาห์นี้ (จ.-อา.) — นับเฉพาะกิจกรรมในสัปดาห์ปัจจุบัน</li>
           <li>ระยะทางเดี่ยวสูงสุด — ใช้ทริปที่ไกลที่สุดของแต่ละคนเพียงครั้งเดียว (1 คน = 1 อันดับ)</li>
@@ -1131,7 +1131,7 @@ document.addEventListener('DOMContentLoaded', ()=>{
 });
 
 // เวอร์ชันไฟล์นี้ — ขึ้น console ทุกครั้งที่เปิดหน้าเว็บ และโชว์เป็นตัวจางๆ มุมล่างของหน้าแอดมิน ใช้เช็คว่าเว็บที่เปิดอยู่จริงเป็นไฟล์ล่าสุดหรือไม่
-const BUILD_STAMP = '2026-11-21-01';
+const BUILD_STAMP = '2026-11-25-01';
 const MIN_ACTIVITY_DATE = '2026-10-01', MIN_ACTIVITY_TH = '1 ต.ค. 2569';
 
 console.log('PEADAL LEGEND build', BUILD_STAMP);
@@ -1695,6 +1695,9 @@ function boardData(){
   return bs ? {season:bs, tag:'EXP '+seasonTag(bs), data:seasonData(bs)}
             : {season:null, tag:'EXP สะสม', data:Object.assign({frozen:false}, computeSeasonBoard(SEASON_ALL))};
 }
+/* lifetime EXP (since the game started, every season and the days between) — the dashboard office board uses this;
+   season EXP lives on the SS tab */
+function lifetimeBoard(){ return {season:null, tag:'EXP ตั้งแต่เริ่มเกม', data:Object.assign({frozen:false}, computeSeasonBoard(SEASON_ALL))}; }
 function divMembers(people, id){ return id==='beginner_tourism' ? people.filter(p=>p.beginner) : people.filter(p=>p.div===id); }
 function seasonSubmitWarning(date){
   const x = seasons.find(z=>date>=z.startDate && date<=z.endDate);
@@ -1745,7 +1748,7 @@ function seasonBannerHtml(){
     const total = Math.round((seasonEndAt(x)-seasonStartAt(x))/DAY_MS), done = Math.min(total, Math.max(0, Math.floor((now-seasonStartAt(x))/DAY_MS)+1));
     const left = Math.max(0, Math.ceil((seasonEndAt(x)-now)/DAY_MS));
     return `<div class="season-banner"><div class="sb-t">🏁 ซีซัน ${x.number}${nm}</div>
-      <div class="sb-s">อันดับสังกัดและ Age Ranking นับด้วย <b>EXP ${seasonTag(x)}</b> · ส่งกิจกรรมได้ถึง ${thaiDate(x.endDate)} 24:00 น. · เหลืออีก ${left} วัน</div>
+      <div class="sb-s">Age Ranking และหน้า ${seasonTag(x)} นับด้วย <b>EXP ${seasonTag(x)}</b> · ส่งกิจกรรมได้ถึง ${thaiDate(x.endDate)} 24:00 น. · เหลืออีก ${left} วัน</div>
       <div class="sb-bar"><i style="width:${(done/total*100).toFixed(0)}%"></i></div><div class="sb-s" style="margin-top:3px;">วันที่ ${done}/${total}</div></div>`;
   }
   const final = !!x.final, reviewing = now < seasonReviewEndAt(x) && !final;
@@ -6955,8 +6958,8 @@ function rerenderAthleteView(){
 }
 
 /* office drill-down: every member of that office, ranked by their own EXP, no cap */
-function openOfficeDetail(office){
-  const BD = boardData();
+function openOfficeDetail(office, scope){
+  const BD = scope==='all' ? lifetimeBoard() : boardData();
   const o = BD.data.offices.find(z=>z.office===office) || {rideKm:0, runKm:0, total:0};
   const members = (Array.isArray(o.members) ? o.members.map(m=>Object.assign({}, m, {name: m.empId ? nameForEmployee(m.empId, m.name) : m.name}))
                                             : BD.data.people.filter(p=>p.office===office)).sort((a,b)=>b.total-a.total);
@@ -8396,10 +8399,11 @@ function render(){
 
   // office leaderboard + Age Ranking — EXP of the running season (or the one that just ended, frozen until the next one
   // starts). Before any season exists it falls back to lifetime EXP. Bars are split: purple = from riding, coral = from running.
-  const BD = boardData();
-  const officeArr = BD.data.offices.slice().sort((a,b)=>b.total-a.total);
+  const BD = boardData();               // season board (Age Ranking below)
+  const OB = lifetimeBoard();           // office board: lifetime EXP since the game started (season EXP is on the SS tab)
+  const officeArr = OB.data.offices.slice().sort((a,b)=>b.total-a.total);
   const lbOffice = document.getElementById('lb-office');
-  const ot = document.getElementById('office-title'); if(ot) ot.textContent = `อันดับสังกัด (${BD.tag})`;
+  const ot = document.getElementById('office-title'); if(ot) ot.textContent = 'อันดับสังกัด (EXP รวมตั้งแต่เริ่มเกม)';
   const officeMax = Math.max(...officeArr.map(o=>o.total), 1);
   lbOffice.innerHTML = officeArr.length ? officeArr.map((o,i)=>{
     const widthPct = o.total/officeMax*100;
@@ -8407,7 +8411,7 @@ function render(){
     const runPct = o.total>0 ? (o.runExp/o.total)*widthPct : 0;
     const medal = i===0?'🥇':i===1?'🥈':i===2?'🥉':(i+1);
     return `
-    <div class="lb-row" onclick="openOfficeDetail('${escAttr(o.office)}')">
+    <div class="lb-row" onclick="openOfficeDetail('${escAttr(o.office)}','all')">
       <div class="lb-rank ${i<3?'top medal':''}">${medal}</div>
       <div class="lb-info"><div class="lb-name">${esc(o.office)}</div><div class="lb-sub">${o.n} คน · 🚴 ${o.rideKm.toFixed(0)} กม. · 🏃 ${o.runKm.toFixed(0)} กม.</div></div>
       <div class="lb-bar-track">
@@ -8415,7 +8419,7 @@ function render(){
       </div>
       <div class="lb-val">${o.total.toFixed(0)} EXP</div>
     </div>`;
-  }).join('') : `<div class="empty">ยังไม่มีข้อมูลที่อนุมัติ${BD.season?' ในซีซันนี้':''}</div>`;
+  }).join('') : `<div class="empty">ยังไม่มีข้อมูลที่อนุมัติ</div>`;
 
   // Age Ranking — grouped by auto-assigned division, ranked by EXP of the season
   const ageContainer = document.getElementById('age-divisions-container');
