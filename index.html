@@ -747,6 +747,7 @@
         <ul class="rule-list">
           <li>เลือกประเภทกิจกรรม 🚴 ปั่นจักรยาน หรือ 🏃 วิ่ง</li>
           <li>ระบุวันที่ทำกิจกรรม</li>
+          <li><b>ส่งผลย้อนหลังได้ไม่เกิน 30 วัน</b> — กิจกรรมที่เก่ากว่านั้น (ดูจากวันที่กรอกและวันที่ในรูป) ระบบไม่รับ</li>
           <li>แนบรูปหลักฐาน (สกรีนช็อตแอป เช่น Strava/Garmin หรือรูปหน้าจอนาฬิกา/ไมล์) — <b>บังคับแนบทุกครั้ง</b></li>
           <li>ระบบจะให้ AI อ่านระยะทางจากรูปและกรอกให้อัตโนมัติ</li>
         </ul>
@@ -1131,8 +1132,12 @@ document.addEventListener('DOMContentLoaded', ()=>{
 });
 
 // เวอร์ชันไฟล์นี้ — ขึ้น console ทุกครั้งที่เปิดหน้าเว็บ และโชว์เป็นตัวจางๆ มุมล่างของหน้าแอดมิน ใช้เช็คว่าเว็บที่เปิดอยู่จริงเป็นไฟล์ล่าสุดหรือไม่
-const BUILD_STAMP = '2026-11-25-01';
+const BUILD_STAMP = '2026-11-25-02';
 const MIN_ACTIVITY_DATE = '2026-10-01', MIN_ACTIVITY_TH = '1 ต.ค. 2569';
+/* activities are accepted up to 30 days back (club rule, 25 Nov) — and never before the game's start date above */
+const MAX_BACKDATE_DAYS = 30;
+function minActivityDate(){ const d = new Date(); d.setDate(d.getDate() - MAX_BACKDATE_DAYS); const k = localDateKey(d); return k > MIN_ACTIVITY_DATE ? k : MIN_ACTIVITY_DATE; }
+function minActivityTh(){ return thaiDate(minActivityDate()); }
 
 console.log('PEADAL LEGEND build', BUILD_STAMP);
 
@@ -2274,6 +2279,7 @@ function goToSubmitForm(){
   document.getElementById('me-profile-section').style.display = 'none';
   document.getElementById('me-submit-section').style.display = 'block';
   document.getElementById('s-date').value = localDateKey();
+  document.getElementById('s-date').min = minActivityDate();   // the calendar can't go further back than 30 days
   renderSameDayNotice();
 }
 
@@ -3257,7 +3263,7 @@ function renderDateEvidence(){
   const formDate = document.getElementById('s-date').value;
   if(!pendingPhotoDataUrl && !pendingExifDate && !pendingShotDate){ return; }
   { const old = tooOldReason(formDate);
-    if(old){ div.innerHTML = `<div class="exif-badge warn" style="border-color:var(--red); color:var(--red);">⛔ ${esc(old)} อยู่ก่อน ${MIN_ACTIVITY_TH} — ระบบไม่รับกิจกรรมก่อนวันนี้ ส่งรายการนี้ไม่ได้</div>`; return; } }
+    if(old){ div.innerHTML = `<div class="exif-badge warn" style="border-color:var(--red); color:var(--red);">⛔ ${esc(old)} เก่ากว่า ${MAX_BACKDATE_DAYS} วัน (ก่อน ${minActivityTh()}) — ระบบรับผลย้อนหลังได้ไม่เกิน ${MAX_BACKDATE_DAYS} วัน ส่งรายการนี้ไม่ได้</div>`; return; } }
   const ev = dateEvidence(formDate);
   if(ev.mode==='exif'){
     if(!formDate) div.innerHTML = `<div class="exif-badge neutral">พบวันที่ถ่ายภาพ: ${esc(pendingExifDate)} — กรอกวันที่กิจกรรมเพื่อเทียบ</div>`;
@@ -4116,15 +4122,15 @@ function applyAiRead(){
 }
 
 
-/* activities before this date are not accepted at all (refused before upload — no admin review) */
+/* activities older than 30 days (or before the game started) are not accepted at all — refused before upload, no admin review */
 function tooOldReason(formDate){
-  if(formDate && formDate < MIN_ACTIVITY_DATE) return `วันที่ทำกิจกรรม (${formDate})`;
+  if(formDate && formDate < minActivityDate()) return `วันที่ทำกิจกรรม (${formDate})`;
   const ai = pendingAiRead && pendingAiRead.activity_date;
-  if(ai && /^\d{4}-\d{2}-\d{2}$/.test(ai) && ai < MIN_ACTIVITY_DATE) return `วันที่ในรูปหลักฐาน (${ai})`;
+  if(ai && /^\d{4}-\d{2}-\d{2}$/.test(ai) && ai < minActivityDate()) return `วันที่ในรูปหลักฐาน (${ai})`;
   return null;
 }
 function tooOldMessage(why){
-  return `ไม่รับกิจกรรมนี้ — ${why} อยู่ก่อน ${MIN_ACTIVITY_TH}\nระบบรับเฉพาะกิจกรรมตั้งแต่ ${MIN_ACTIVITY_TH} เป็นต้นไป\n\n(ถ้าเป็นกิจกรรมใหม่แต่ระบบอ่านวันที่ในรูปผิด ให้แคปหน้าจอใหม่ให้เห็นวันที่ชัด ๆ หรือติดต่อแอดมิน)`;
+  return `ไม่รับกิจกรรมนี้ — ${why} เก่ากว่า ${MAX_BACKDATE_DAYS} วัน\nระบบรับผลย้อนหลังได้ไม่เกิน ${MAX_BACKDATE_DAYS} วัน (ตั้งแต่ ${minActivityTh()} เป็นต้นไป)\n\n(ถ้าเป็นกิจกรรมใหม่แต่ระบบอ่านวันที่ในรูปผิด ให้แคปหน้าจอใหม่ให้เห็นวันที่ชัด ๆ หรือติดต่อแอดมิน)`;
 }
 
 async function submitEntry(){
