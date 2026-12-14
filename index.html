@@ -747,6 +747,7 @@
         <ul class="rule-list">
           <li>เลือกประเภทกิจกรรม 🚴 ปั่นจักรยาน หรือ 🏃 วิ่ง</li>
           <li>ระบุวันที่ทำกิจกรรม</li>
+          <li><b>รายการที่รอตรวจเกิน 24 ชม.</b> ระบบอนุมัติให้อัตโนมัติ (ยกเว้นรายการที่ถูกปักธงแจ้ง ซึ่งรอแอดมินตัดสิน)</li>
           <li><b>ส่งผลย้อนหลังได้ไม่เกิน 30 วัน</b> — กิจกรรมที่เก่ากว่านั้น (ดูจากวันที่กรอกและวันที่ในรูป) ระบบไม่รับ</li>
           <li>แนบรูปหลักฐาน (สกรีนช็อตแอป เช่น Strava/Garmin หรือรูปหน้าจอนาฬิกา/ไมล์) — <b>บังคับแนบทุกครั้ง</b></li>
           <li>ระบบจะให้ AI อ่านระยะทางจากรูปและกรอกให้อัตโนมัติ</li>
@@ -1132,7 +1133,7 @@ document.addEventListener('DOMContentLoaded', ()=>{
 });
 
 // เวอร์ชันไฟล์นี้ — ขึ้น console ทุกครั้งที่เปิดหน้าเว็บ และโชว์เป็นตัวจางๆ มุมล่างของหน้าแอดมิน ใช้เช็คว่าเว็บที่เปิดอยู่จริงเป็นไฟล์ล่าสุดหรือไม่
-const BUILD_STAMP = '2026-11-25-02';
+const BUILD_STAMP = '2026-12-14-01';
 const MIN_ACTIVITY_DATE = '2026-10-01', MIN_ACTIVITY_TH = '1 ต.ค. 2569';
 /* activities are accepted up to 30 days back (club rule, 25 Nov) — and never before the game's start date above */
 const MAX_BACKDATE_DAYS = 30;
@@ -1348,14 +1349,44 @@ async function saveAccounts(){
   return failed.length === 0;
 }
 
+/* Profiles come WITHOUT their avatar photo (profiles_light, migration_17) plus a fingerprint of it; photos are kept in
+   this phone's storage and only downloaded again when the fingerprint changes. Before, every app open downloaded every
+   member's photo — the main cause of going over Supabase's free 5 GB/month egress (Dec 2026).
+   Falls back to the old full download when the database doesn't have profiles_light yet. */
+const PHOTO_CACHE_KEY = 'pea_photo_cache_v1';
+function photoCacheRead(){ try{ return JSON.parse(localStorage.getItem(PHOTO_CACHE_KEY)||'{}') || {}; }catch(e){ return {}; } }
+function photoCacheWrite(c){ try{ localStorage.setItem(PHOTO_CACHE_KEY, JSON.stringify(c)); }catch(e){ /* full or blocked: photos are just downloaded again next time */ } }
 async function loadProfiles(){
   try{
-    const data = await fetchAll('profiles', '*', 'employee_id', true);
+    let rows = null;
+    try{ const {data, error} = await sb.rpc('profiles_light'); if(!error && Array.isArray(data)) rows = data; }catch(e){}
+    if(!rows){                                            // older database: full rows, photos included
+      rows = (await fetchAll('profiles', '*', 'employee_id', true)).map(r=>({...r, photo_sig:null, _full:true}));
+    }
+    const cache = photoCacheRead(), want = [];
+    rows.forEach(r=>{ if(!r._full && r.photo_sig && !(cache[r.employee_id] && cache[r.employee_id].sig===r.photo_sig)) want.push(r.employee_id); });
+    for(let i=0; i<want.length; i+=40){                   // only the photos that are new or changed
+      try{
+        const {data, error} = await sb.from('profiles').select('employee_id,photo:data->>photo').in('employee_id', want.slice(i,i+40));
+        if(error) throw error;
+        (data||[]).forEach(d=>{ const r = rows.find(x=>x.employee_id===d.employee_id); if(r && d.photo) cache[d.employee_id] = {sig:r.photo_sig, photo:d.photo}; });
+      }catch(e){ dbErr('loadProfilePhotos', e); }
+    }
+    const live = new Set(rows.map(r=>r.employee_id));
+    Object.keys(cache).forEach(k=>{ if(!live.has(k)) delete cache[k]; });
+    photoCacheWrite(cache);
     profiles = {};
     window._profileEmployeeIds = {};   // name -> employee_id, so saveProfiles() writes to the right row after a rename
-    (data||[]).forEach(r=>{
+    window._photoMissing = new Set();  // names whose photo exists on the server but isn't loaded here — never overwrite it
+    rows.forEach(r=>{
       const liveName = nameForEmployee(r.employee_id, r.name);
-      profiles[liveName] = sanitizeProfile(r.data);
+      const d = Object.assign({}, r.data||{});
+      if(!r._full){
+        const c = cache[r.employee_id];
+        if(r.photo_sig && c && c.sig===r.photo_sig) d.photo = c.photo;
+        else if(r.photo_sig) window._photoMissing.add(liveName);
+      }
+      profiles[liveName] = sanitizeProfile(d);
       window._profileEmployeeIds[liveName] = r.employee_id;
     });
   }catch(e){ markLoadError('profiles', e); }
@@ -1364,6 +1395,16 @@ async function saveProfiles(){
   const dirty = [...(window._dirtyProfiles||new Set())];
   window._dirtyProfiles = new Set();
   const eids = window._profileEmployeeIds || {};
+  for(const name of dirty){                // a photo we never downloaded must be fetched before the row is rewritten
+    if(!(window._photoMissing && window._photoMissing.has(name)) || !profiles[name] || profiles[name].photo) continue;
+    const eid = eids[name] || employeeIdForName(name);
+    try{
+      const {data, error} = await sb.from('profiles').select('photo:data->>photo').eq('employee_id', eid).maybeSingle();
+      if(error) throw error;
+      if(data && data.photo) profiles[name].photo = data.photo;
+      window._photoMissing.delete(name);
+    }catch(e){ dbErr('saveProfiles(photo)', e); dirty.forEach(markProfileDirty); return false; }
+  }
   const rows = dirty.filter(name=>profiles[name]).map(name=>{
     const employeeId = eids[name] || employeeIdForName(name);
     return employeeId ? {employee_id: employeeId, name, data: profiles[name]} : null;
@@ -1377,8 +1418,17 @@ async function saveProfiles(){
   }catch(e){ dbErr('saveProfiles', e); dirty.forEach(markProfileDirty); return false; }
 }
 
+/* entries still pending 24 h after they reached the server are approved by the database (migration_16). pg_cron runs it
+   every 15 min when available; every app open also asks once, so it still happens on projects without pg_cron.
+   Harmless if the function doesn't exist yet (older database) — the error is ignored. */
+let _autoApproveAsked = false;
+async function askAutoApprove(){
+  if(_autoApproveAsked) return 0; _autoApproveAsked = true;
+  try{ const {data, error} = await sb.rpc('auto_approve_stale'); return error ? 0 : (Number(data)||0); }catch(e){ return 0; }
+}
 async function loadEntries(){
   try{
+    await askAutoApprove();
     const data = await fetchAll('entries', '*', 'submitted_at', false, 'id');
     if(data && data.length) window._hasReceivedAt = ('received_at' in data[0]);
     entries = (data||[]).map(r=>({
@@ -3305,7 +3355,7 @@ function handlePhoto(e){
 
   // evidence copy (kept small enough to store) and a larger copy for OCR — phone screenshots are ~1900px tall and the
   // text is unreadable once shrunk to 700px
-  Promise.all([resizeImage(file,1600,0.82), resizeImage(file,2000,0.92)]).then(([evidenceUrl, ocrUrl])=>{
+  Promise.all([resizeImage(file,1280,0.78), resizeImage(file,2000,0.92)]).then(([evidenceUrl, ocrUrl])=>{
     pendingPhotoDataUrl = evidenceUrl;
     document.getElementById('upload-placeholder').style.display='none';
     const prev = document.getElementById('upload-preview');
@@ -4270,7 +4320,7 @@ async function _submitEntryInner(){
 
   window._manualDistWhy = null;
   alert(flags.length
-    ? `ส่งผลเรียบร้อย ✓ (${dist} กม.) — รายการนี้รอแอดมินตรวจสอบก่อนนับสถิติ เพราะ:\n${reviewReasonsText(flags)}\n\nไม่ต้องอัปโหลดซ้ำ — ดูสถานะได้ที่ "กิจกรรมรอตรวจสอบ" ในหน้าโปรไฟล์ และแก้ระยะ/ยกเลิกเองได้ระหว่างรอ`
+    ? `ส่งผลเรียบร้อย ✓ (${dist} กม.) — รายการนี้รอแอดมินตรวจสอบก่อนนับสถิติ เพราะ:\n${reviewReasonsText(flags)}\n\nถ้าแอดมินไม่ได้ตรวจภายใน 24 ชม. ระบบจะอนุมัติให้อัตโนมัติ\nไม่ต้องอัปโหลดซ้ำ — ดูสถานะได้ที่ "กิจกรรมรอตรวจสอบ" ในหน้าโปรไฟล์ และแก้ระยะ/ยกเลิกเองได้ระหว่างรอ`
     : 'ส่งผลเรียบร้อย — อนุมัติอัตโนมัติ ขึ้นกระดานผู้นำแล้ว!');
   backToMeProfile();
 }
@@ -4306,7 +4356,7 @@ function closePhotoLightbox(){
 function entryPhotoImg(e, cls, style){
   const zoomable = 'cursor:pointer;'+(style||'');
   if(e.demo) return `<img class="${cls||''}" src="${DEMO_PHOTO}" style="${zoomable}" onclick="openPhotoLightbox(this)">`;
-  if(e.photoUrl) return `<img class="${cls||''}" src="${safeImgSrc(e.photoUrl)}" style="${zoomable}" onclick="openPhotoLightbox(this)">`;
+  if(e.photoUrl) return `<img loading="lazy" decoding="async" class="${cls||''}" src="${safeImgSrc(e.photoUrl)}" style="${zoomable}" onclick="openPhotoLightbox(this)">`;
   // no photoUrl on a real entry = its evidence photo was removed by the 45-day cleanup (every submission uploads one)
   return `<img class="${cls||''}" src="${PHOTO_EXPIRED}" style="${style||''}">`;
 }
@@ -7242,22 +7292,29 @@ function cropCancel(){
 function cropConfirm(){
   const s = cropState;
   if(!s){ cropCancel(); return; }
-  const OUT = 320;
+  const OUT = 200;   // shown at most ~110 px; 200 keeps it sharp on 2x screens at a third of the bytes
   const canvas = document.createElement('canvas');
   canvas.width = OUT; canvas.height = OUT;
   const ctx = canvas.getContext('2d');
   // map the visible box (0..boxSize) to the output square
   const k = OUT / s.boxSize;
   ctx.drawImage(s.img, s.x*k, s.y*k, s.naturalW*s.scale*k, s.naturalH*s.scale*k);
-  const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+  const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
   window._editPhoto = dataUrl;
   document.getElementById('photo-preview-box').innerHTML = photoPreviewHtml();
   document.getElementById('crop-overlay').classList.remove('open');
   cropState = null;
 }
 
-function editAthlete(name){
+async function editAthlete(name){
   if(!isOwnProfile(name)){ alert('แก้ไขได้เฉพาะโปรไฟล์ของตัวเองเท่านั้น'); return; }
+  if(window._photoMissing && window._photoMissing.has(name) && profiles[name] && !profiles[name].photo){   // photo not downloaded yet: get it first
+    try{
+      const eid = (window._profileEmployeeIds||{})[name] || employeeIdForName(name);
+      const {data} = await sb.from('profiles').select('photo:data->>photo').eq('employee_id', eid).maybeSingle();
+      if(data && data.photo){ profiles[name].photo = data.photo; window._photoMissing.delete(name); }
+    }catch(e){}
+  }
   const profile = profiles[name] || {avatar:'🚴', age:'', gender:'', ftp:'', achievements:[], gear:defaultGear()};
   const usingPhoto = profile.gear && profile.gear.avatarMode==='photo';
   window._editPhotoName = name;
@@ -7361,6 +7418,7 @@ async function saveAthleteProfile(name){
     .map(i=>i.value.trim()).filter(v=>v.length>0);
   const existingGear = Object.assign(defaultGear(), (profiles[name] && profiles[name].gear) || {});
   const photo = window._editPhoto || null;
+  if(photo && window._photoMissing && window._editPhotoName) window._photoMissing.delete(window._editPhotoName);   // a new photo replaces the unloaded one
 
   markProfileDirty(name);
   // merge into the existing profile: registration stored title/department (and demo flags) here, and the edit
@@ -7999,7 +8057,7 @@ function showLaunchPopup(force){
   m.innerHTML = `<div style="position:relative; width:100%; max-width:440px; max-height:calc(100vh - 32px); overflow:auto; background:var(--panel); border-radius:18px; box-shadow:0 12px 40px rgba(0,0,0,.4); padding:14px;">
       <button onclick="closeLaunchPopup()" aria-label="ปิด" style="position:absolute; top:10px; right:10px; width:36px; height:36px; border-radius:50%; border:none; background:rgba(0,0,0,.55); color:#fff; font-size:18px; cursor:pointer; z-index:1; line-height:1;">✕</button>
       <div style="font:700 13px var(--sans); color:var(--purple); margin:2px 44px 10px 2px;">📣 ประกาศจากแอดมิน</div>
-      ${p.photoUrl ? `<img src="${safeImgSrc(p.photoUrl)}" alt="" style="width:100%; border-radius:12px; display:block; background:var(--panel-2); min-height:120px;" onerror="this.style.display='none'">` : ''}
+      ${p.photoUrl ? `<img loading="lazy" decoding="async" src="${safeImgSrc(p.photoUrl)}" alt="" style="width:100%; border-radius:12px; display:block; background:var(--panel-2); min-height:120px;" onerror="this.style.display='none'">` : ''}
       ${p.text ? `<div style="margin-top:12px; font-size:15px; line-height:1.6; white-space:pre-wrap; overflow-wrap:anywhere;">${esc(p.text)}</div>` : ''}
       <button id="launch-popup-go" class="qbtn approve" style="width:100%; margin-top:14px; padding:12px; font-size:15px;" onclick="closeLaunchPopup()">เข้าสู่แอป</button>
       <div style="text-align:center; margin-top:10px;"><span class="link-small" style="cursor:pointer;" onclick="closeLaunchPopup(); goPage('feed');">ดูในหน้าฟีด</span></div>
@@ -8577,6 +8635,8 @@ function render(){
             <button class="qbtn approve" onclick="decide('${escAttr(e.id)}','approved')">✓ อนุมัติ</button>
             <button class="qbtn reject" onclick="decide('${escAttr(e.id)}','rejected')">✕ ปฏิเสธ</button>
           </div>
+          ${(()=>{ const ownerAsk = (e.communityFlags||[]).some(r=>/เจ้าของขอให้ลบ/.test(r.reason||''));
+            return `<button class="qbtn reject" style="width:100%; margin-top:8px; ${ownerAsk?'background:var(--red); color:#fff; border-color:var(--red); font-weight:800;':''}" onclick="deleteEntry('${escAttr(e.id)}')">🗑️ ${ownerAsk?'ลบรายการนี้ (เจ้าของขอให้ลบ)':'ลบรายการนี้'}</button>`; })()}
         </div>`).join('');
     }
   }
@@ -8604,7 +8664,7 @@ function syncCurrentUser(){
 /* other people's activity only shows up on reload — refresh quietly when the tab comes back to the foreground */
 let _lastLoad = Date.now();
 document.addEventListener('visibilitychange', async ()=>{
-  if(document.visibilityState!=='visible' || Date.now()-_lastLoad < 120000) return;
+  if(document.visibilityState!=='visible' || Date.now()-_lastLoad < 600000) return;
   const busy = (window._dirtyEntries&&window._dirtyEntries.size) || (window._dirtyAccounts&&window._dirtyAccounts.size)
             || (window._dirtyProfiles&&window._dirtyProfiles.size) || window._submitting
             || document.querySelector('.modal-backdrop.open, #creator-overlay.open, #share-overlay.open')
