@@ -595,6 +595,8 @@
   .qst.done .qst-bar i{background:linear-gradient(90deg,#3BA55C,#8CD867);}
   .qst-pg{font-size:11px; opacity:.75; margin-top:2px; font-family:var(--mono);}
   .qst.done .qst-lb{text-decoration:none;}
+  .try-tag{display:block; font-size:9.5px; margin-top:2px; color:var(--purple-dk); font-weight:700; opacity:.9;}
+  .trial-note{background:#FFF3CD; border:1px solid #E8A81E; color:#6B4A00; border-radius:10px; padding:8px 10px; font-size:12px; margin-bottom:8px; text-align:left;}
 </style>
 </head>
 <body>
@@ -1147,7 +1149,7 @@ document.addEventListener('DOMContentLoaded', ()=>{
 });
 
 // เวอร์ชันไฟล์นี้ — ขึ้น console ทุกครั้งที่เปิดหน้าเว็บ และโชว์เป็นตัวจางๆ มุมล่างของหน้าแอดมิน ใช้เช็คว่าเว็บที่เปิดอยู่จริงเป็นไฟล์ล่าสุดหรือไม่
-const BUILD_STAMP = '2026-12-16-03';
+const BUILD_STAMP = '2026-12-16-07';
 const MIN_ACTIVITY_DATE = '2026-10-01', MIN_ACTIVITY_TH = '1 ต.ค. 2569';
 /* activities are accepted up to 30 days back (club rule, 25 Nov) — and never before the game's start date above */
 const MAX_BACKDATE_DAYS = 30;
@@ -2032,7 +2034,8 @@ function renderSSPage(){
     return h || `<div class="empty">ยังไม่มีกิจกรรมที่อนุมัติใน${tag}</div>`;
   };
   const me = meName ? D.people.find(p=>p.name===meName) : null;
-  const myDiv = me && me.div ? `<div class="card"><h2>🏅 รุ่นของฉัน — ${esc(ageDivisionLabel(me.div)||'')}</h2>${topList(divMembers(D.people, me.div), 5)}
+  const myDiv = me && me.div ? `<div class="card"><h2>🏅 รุ่นของฉัน — ${esc(ageDivisionLabel(me.div)||'')}</h2>${(()=>{ const L = divMembers(D.people, me.div), open = !!boardExpanded['ss-mydiv'];
+        return topList(L, open ? 10 : 3) + (L.length > 3 ? `<div class="lb-toggle" onclick="toggleBoard('ss-mydiv')">${open ? 'ย่อ ▲' : `ดูอันดับ 1–${Math.min(10, L.length)} ▼`}</div>` : ''); })()}
       <div class="ss-more" onclick="goPage('age')">ดูทุกรุ่นใน Age Ranking ›</div></div>` : '';
   const O = D.offices.slice().sort((a,b)=>b.total-a.total), omx = O.length ? O[0].total : 1;
   const offices = `<div class="card"><h2>🏢 อันดับสังกัด</h2>${O.length ? O.slice(0,10).map((o,i)=>`<div class="lb-row${me && o.office===me.office?' lb-me':''}" onclick="openOfficeDetail('${escAttr(o.office)}')">
@@ -2090,7 +2093,7 @@ function renderBoardCollapsible(id, fullList, rowFn, max, expandCount){
 
   let toggleHtml = '';
   if(fullList.length > 3){
-    const label = expanded ? 'ย่อ ▲' : `ดูเพิ่มเติม ▼`;
+    const label = expanded ? 'ย่อ ▲' : `ดูอันดับ 1–${Math.min(cap, fullList.length)} ▼`;
     toggleHtml = `<div class="lb-toggle" onclick="toggleBoard('${id}')">${label}</div>`;
   }
   el.innerHTML = rowsHtml + toggleHtml;
@@ -4797,6 +4800,7 @@ function levelTitle(lv){
   return 'มือใหม่ไฟแรง';
 }
 const SAIYAN_UNLOCK_LEVEL = 90;
+const LEGEND_UNLOCK_LEVEL = 99;   // ออร่าตำนาน LV99 — round golden aura, rising rays, blue lightning, ground burst
 const CROWN_UNLOCK_LEVEL = 50;
 
 /* ===== Age Ranking — BMI + auto division, ranked by EXP ===== */
@@ -5406,6 +5410,137 @@ const SSJ_AURA = (function(){
   return defs + body;
 })();
 function auraSvg(){ return SSJ_AURA; }
+/* ===== LV99 "Legend" aura (16 Dec 2026, from the club's reference picture) =====
+   Back layer: a round egg-shaped aura made of hundreds of thin yellow rays shooting outward from its rim, in three
+   sets that take turns, so the edge shimmers; soft glow inside. Front layer: blue-white electric sparks scattered all
+   over the body and the aura — each spot is a real-looking jagged bolt (midpoint displacement + small branches) that
+   strikes, flickers and changes shape every time. */
+const LEGEND99 = (function(){
+  let seed = 9901;
+  const rnd = ()=>{ seed = (seed*16807) % 2147483647; return (seed-1)/2147483646; };
+  const f = n => n.toFixed(1);
+  const CX = 130, CY = 236, RX = 112, RY = 214;
+  // ---- rays around the rim ----
+  /* one beam = a thin triangle from (bx,by) along (dx,dy). THICK and THIN beams always come in equal numbers, and the
+     same beam style is used around the body and on the ground, so the whole aura reads as one kind of energy */
+  const beam = (bx, by, dx, dy, L, w)=>{ const px = -dy*w, py = dx*w;
+    return `M${f(bx+px)},${f(by+py)} L${f(bx+dx*L)},${f(by+dy*L)} L${f(bx-px)},${f(by-py)} Z `; };
+  const THICK = ()=>({w:3.2 + rnd()*1.2, k:.75}), THIN = ()=>({w:1 + rnd()*.6, k:1.15});
+  function raySet(n, lenMin, lenMax){
+    let dk = '', dn = '';
+    for(let i=0;i<n;i++){
+      const t = (i + rnd()*.8)/n * Math.PI*2;
+      const ex = Math.cos(t), ey = Math.sin(t);
+      const bx = CX + ex*RX*(.86+rnd()*.12), by = CY + ey*RY*(.88+rnd()*.1);
+      let nx = ex/RX, ny = ey/RY; let nl = Math.hypot(nx,ny); nx/=nl; ny/=nl;
+      ny -= 1.15; nl = Math.hypot(nx,ny); nx/=nl; ny/=nl;            // tips lean upward, like energy rising (club request)
+      const st = i%2 ? THIN() : THICK();
+      const L = (lenMin + rnd()*(lenMax-lenMin)) * st.k * (ey < -.6 ? .55 : 1);   // shorter right on top so the rays stay inside the picture
+      if(i%2) dn += beam(bx, by, nx, ny, L, st.w); else dk += beam(bx, by, nx, ny, L, st.w);
+    }
+    return `<path d="${dk}" fill="url(#lgRay)"/><path d="${dn}" fill="#FFF7B0"/>`;
+  }
+  /* ground: beams shooting up from under the feet, leaning slightly outward — same thick/thin mix as the rim */
+  function groundSet(n, y, xMin, xMax, hMin, hMax){
+    let dk = '', dn = '';
+    for(let i=0;i<n;i++){
+      const x = xMin + (xMax-xMin)*(i + rnd()*.8)/n, mid = Math.max(0, 1 - Math.abs(x-130)/((xMax-xMin)/2+10));
+      let dx = (x-130)/260 + (rnd()-.5)*.12, dy = -1; const l = Math.hypot(dx,dy); dx/=l; dy/=l;
+      const st = i%2 ? THIN() : THICK();
+      const L = (hMin + mid*(hMax-hMin) + rnd()*12) * st.k;
+      if(i%2) dn += beam(x, y, dx, dy, L, st.w); else dk += beam(x, y, dx, dy, L, st.w);
+    }
+    return `<path d="${dk}" fill="url(#lgRay)"/><path d="${dn}" fill="#FFF7B0"/>`;
+  }
+  const set = (k, begin, nRays)=>{
+    const body = raySet(nRays||120, 16, 60);
+    return `<g opacity="0">${body}<animate attributeName="opacity" values="0;1;1;0;0" keyTimes="0;.12;.4;.55;1" dur=".9s" begin="${begin}s" repeatCount="indefinite"/></g>`;
+  };
+  const gset = (begin, front)=>`<g opacity="0">${front ? groundSet(20, 466, 40, 220, 12, 30) : groundSet(34, 464, 22, 238, 26, 88)}<animate attributeName="opacity" values="0;1;1;0;0" keyTimes="0;.12;.4;.55;1" dur=".9s" begin="${begin}s" repeatCount="indefinite"/></g>`;
+  const makeBack = (lite)=>`<defs>
+      <radialGradient id="lgIn" cx="50%" cy="50%" r="50%"><stop offset=".55" stop-color="#FFF6A8" stop-opacity="0"/><stop offset=".86" stop-color="#FFE84A" stop-opacity=".45"/><stop offset="1" stop-color="#FFD400" stop-opacity=".85"/></radialGradient>
+      <linearGradient id="lgRay" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FFF36A"/><stop offset="1" stop-color="#FFC800"/></linearGradient>
+      <filter id="lgBlur" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="6"/></filter>
+      <filter id="lgGlow" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="2.6"/></filter>
+    </defs>
+    <g class="legend-aura">
+      <ellipse cx="${CX}" cy="${CY}" rx="${RX+10}" ry="${RY+10}" fill="#FFD400" opacity=".35" filter="url(#lgBlur)">
+        <animate attributeName="opacity" values=".25;.45;.25" dur="1.1s" repeatCount="indefinite"/></ellipse>
+      <ellipse cx="${CX}" cy="${CY}" rx="${RX}" ry="${RY}" fill="url(#lgIn)">
+        <animate attributeName="rx" values="${RX};${RX+4};${RX}" dur=".6s" repeatCount="indefinite"/>
+        <animate attributeName="ry" values="${RY};${RY+6};${RY}" dur=".6s" repeatCount="indefinite"/></ellipse>
+      ${lite ? set(0,0,64)+set(1,.45,64) : set(0,0)+set(1,.3)+set(2,.6)}
+      <ellipse cx="130" cy="452" rx="92" ry="14" fill="#FFE45C" opacity=".55" filter="url(#lgGlow)">
+        <animate attributeName="rx" values="80;100;80" dur=".8s" repeatCount="indefinite"/></ellipse>
+    </g>`;
+  const back = makeBack(false), backLite = makeBack(true);
+  // ---- blue-white sparks ----
+  function boltPath(x1, y1, x2, y2, rough, depth, branchP){
+    let pts = [[x1,y1],[x2,y2]], disp = Math.hypot(x2-x1, y2-y1) * rough;
+    for(let k=0;k<depth;k++){
+      const nx = [];
+      for(let i=0;i<pts.length-1;i++){
+        const [ax,ay] = pts[i], [bx,by] = pts[i+1], mx=(ax+bx)/2, my=(ay+by)/2, len=Math.hypot(bx-ax,by-ay)||1, off=(rnd()-.5)*2*disp;
+        nx.push([ax,ay],[mx-(by-ay)/len*off, my+(bx-ax)/len*off]);
+      }
+      nx.push(pts[pts.length-1]); pts = nx; disp *= .55;
+    }
+    const out = ['M'+pts.map(p=>f(p[0])+','+f(p[1])).join(' L')];
+    if(branchP) for(let i=2;i<pts.length-2;i++) if(rnd()<branchP){
+      const [sx,sy]=pts[i], ang=Math.atan2(pts[i+1][1]-sy, pts[i+1][0]-sx)+(rnd()<.5?-1:1)*(.6+rnd()*.7), L=Math.hypot(x2-x1,y2-y1)*(.25+rnd()*.25);
+      out.push(...boltPath(sx,sy,sx+Math.cos(ang)*L,sy+Math.sin(ang)*L,rough*1.2,Math.max(2,depth-2),0));
+    }
+    return out;
+  }
+  const draw = (ds, w)=> ds.map((d,i)=>{ const k = i?.6:1;
+    return `<path d="${d}" fill="none" stroke="#4FB8FF" stroke-width="${f(w*4.2*k)}" stroke-linecap="round" stroke-linejoin="round" opacity=".7" filter="url(#lgGlow)"/>`
+      + `<path d="${d}" fill="none" stroke="#B8E6FF" stroke-width="${f(w*1.8*k)}" stroke-linecap="round" stroke-linejoin="round"/>`
+      + `<path d="${d}" fill="none" stroke="#FFFFFF" stroke-width="${f(w*.85*k)}" stroke-linecap="round" stroke-linejoin="round"/>`; }).join('');
+  // the face stays clear: a bolt whose path enters this oval is thrown away and drawn again (club request)
+  const FACE = {cx:130, cy:160, rx:56, ry:62};
+  const hitsFace = ds => ds.some(d=>d.slice(1).split(' L').some(p=>{ const [x,y]=p.split(',').map(Number);
+    return ((x-FACE.cx)/FACE.rx)**2 + ((y-FACE.cy)/FACE.ry)**2 < 1; }));
+  function spot(x, y, len, dur, begin, w){
+    let g = '';
+    const n = 3;
+    for(let i=0;i<n;i++){
+      let ds = null;
+      for(let tries=0; tries<25 && !ds; tries++){
+        const ang = rnd()*Math.PI*2, h = len*(.75+rnd()*.5);
+        const x1 = x - Math.cos(ang)*h/2, y1 = y - Math.sin(ang)*h/2, x2 = x + Math.cos(ang)*h/2, y2 = y + Math.sin(ang)*h/2;
+        const cand = boltPath(x1,y1,x2,y2,.3,4,.22);
+        if(!hitsFace(cand)) ds = cand;
+      }
+      if(!ds) continue;
+      const a = i/n, s = .2;
+      const kt = [0,a,a+.01,a+s*.4,a+s*.5,a+s,a+s+.01,1].map(v=>Math.min(1,v).toFixed(3)).join(';');
+      g += `<g opacity="0"><animate attributeName="opacity" values="0;0;1;.2;1;1;0;0" keyTimes="${kt}" dur="${dur}s" begin="${begin}s" repeatCount="indefinite" calcMode="discrete"/>${draw(ds, w)}</g>`;
+    }
+    return g;
+  }
+  // spots spread over the whole figure and the aura: head, shoulders, arms, waist, legs, feet, and the aura edge
+  const SPOTS = [[66,80,40],[194,80,40],[130,30,40],[58,210,46],[202,210,46],[130,250,48],[60,300,50],[200,300,50],
+                 [100,360,46],[162,368,46],[110,430,40],[154,432,40],[30,180,44],[232,170,44],[26,360,40],[236,360,40]];
+  // ---- saiyan power bursting from the ground: beams (same style as the rim), a shock ring, and pebbles lifting ----
+  const ring = (begin)=>`<ellipse cx="130" cy="462" rx="40" ry="7" fill="none" stroke="#FFE45C" stroke-width="3" opacity="0">
+      <animate attributeName="rx" values="40;128" dur="1.2s" begin="${begin}s" repeatCount="indefinite"/>
+      <animate attributeName="ry" values="7;16" dur="1.2s" begin="${begin}s" repeatCount="indefinite"/>
+      <animate attributeName="opacity" values=".9;0" dur="1.2s" begin="${begin}s" repeatCount="indefinite"/>
+      <animate attributeName="stroke-width" values="4;1" dur="1.2s" begin="${begin}s" repeatCount="indefinite"/></ellipse>`;
+  const pebble = (x, r, dur, begin)=>`<circle cx="${f(x)}" cy="462" r="${f(r)}" fill="#8A6A45" opacity="0">
+      <animate attributeName="cy" values="462;${f(400-rnd()*40)}" dur="${dur}s" begin="${begin}s" repeatCount="indefinite"/>
+      <animate attributeName="opacity" values="0;.9;0" dur="${dur}s" begin="${begin}s" repeatCount="indefinite"/></circle>`;
+  const pebbles = Array.from({length:8}, (_,i)=>pebble(40 + rnd()*180, 1.4 + rnd()*1.8, 1.2 + rnd()*.8, rnd()*1.4)).join('');
+  const groundBack = `<g class="legend-ground">${ring(0)}${ring(.6)}${gset(0)}${gset(.3)}${gset(.6)}${pebbles}</g>`;
+  const groundBackLite = `<g class="legend-ground">${ring(0)}${gset(0)}${gset(.45)}</g>`;
+  const front = `<g class="legend-ground-front">${gset(.15,true)}${gset(.45,true)}${gset(.75,true)}</g><g class="legend-sparks">` + SPOTS.map(([x,y,l],i)=>spot(x,y,l*1.45, 1.1 + (i%5)*.17, (i*0.137)%1.2, 1.5)).join('') + `</g>`;
+  // light version for screens with many characters (podiums): half the rays, 6 spark spots instead of 16
+  const frontLite = `<g class="legend-sparks">` + SPOTS.filter((_,i)=>[0,1,4,7,10,11].includes(i)).map(([x,y,l],i)=>spot(x,y,l*1.45, 1.2 + (i%3)*.2, (i*0.21)%1.2, 1.5)).join('') + `</g>`;
+  return {back: back + groundBack, front, backLite: backLite + groundBackLite, frontLite};
+})();
+function ssj99AuraSvg(lite){ return lite ? LEGEND99.backLite : LEGEND99.back; }
+function ssj99FrontSvg(lite){ return lite ? LEGEND99.frontLite : LEGEND99.front; }
+
 
 function goldCrownSvg(){
   return `<g class="gold-crown">
@@ -5709,8 +5844,9 @@ function lightningAuraSvg(){
       <animate attributeName="rx" values="62;80;62" dur="1s" repeatCount="indefinite"/>
     </ellipse>`;
 }
-function skinAuraSvg(skin){
+function skinAuraSvg(skin, lite){
   if(skin==='superSaiyan') return auraSvg();
+  if(skin==='legend99') return ssj99AuraSvg(lite);
   if(skin==='lightning') return lightningAuraSvg();
   if(skin==='fire') return fireAuraSvg();
   if(skin==='ice') return iceAuraSvg();
@@ -5720,7 +5856,7 @@ function skinAuraSvg(skin){
 function buildCharacterSvgRaw(gear){
   const g = Object.assign(defaultGear(), gear||{});
   const isG = g.body==='female', isL = g.body==='large';   // large = 85 kg+
-  const isSaiyan = g.skin==='superSaiyan';
+  const isSaiyan = g.skin==='superSaiyan' || g.skin==='legend99';
 
   const sk=g.skinColor, skD=shadeHex(sk,-30);
   const shC=g.shirtColor, shD=shadeHex(shC,-28), shL=shadeHex(shC,22);
@@ -5809,7 +5945,7 @@ function buildCharacterSvgRaw(gear){
     </radialGradient>
   </defs>
   <ellipse cx="130" cy="443" rx="70" ry="12" fill="url(#chShadow)"/>
-  ${skinAuraSvg(g.skin)}
+  ${skinAuraSvg(g.skin, !!g._lite)}
 
   ${legPart(legCx1)} ${legPart(legCx2)}
   ${sockPart(legCx1)} ${sockPart(legCx2)}
@@ -5831,6 +5967,7 @@ function buildCharacterSvgRaw(gear){
 
   ${chibiHair(g.hairStyle, g.hairColor)}
   ${isSaiyan ? saiyanOverlaySvg() : ''}
+  ${g.skin==='legend99' ? ssj99FrontSvg(!!g._lite) : ''}
 
   ${chibiEye(97,144,g.eyes,g.eyeColor)}
   ${chibiEye(163,144,g.eyes,g.eyeColor)}
@@ -5980,7 +6117,7 @@ function wpMedalOverlay(ribbonColor){
   </g>`;
 }
 function wpCharacterWithRegalia(gear, rank){
-  const svg = buildCharacterSvg(gear);
+  const svg = buildCharacterSvg(Object.assign({}, gear, {_lite:1}));
   const overlay = rank<=3 ? wpTrophyOverlay(gear.body==='female', gear.body==='large') : wpMedalOverlay(rank===4 ? '#7F3F98' : '#C2551F');
   return svg.replace('</svg>', overlay + '</svg>');
 }
@@ -6056,7 +6193,7 @@ function wpTier2Html(board, fmt, clickable, heading){
     const p = byRank[rank];
     if(!p) return `<div class="wp-slot2 wp-vacant"><div class="wp-char">${WP_GHOST_SVG}</div><span class="n2">${rank}</span><div class="wp-name">—</div><div class="wp-dist">${fmt(null)}</div></div>`;
     const gear = Object.assign(defaultGear(), (profiles[p.name] && profiles[p.name].gear) || {});
-    return `<div class="wp-slot2" ${clickable?`onclick="openAthlete('${escAttr(p.name)}')"`:''}><div class="wp-char">${buildCharacterSvg(gear)}</div><span class="n2">${rank}</span><div class="wp-name">${esc(p.name)}</div><div class="wp-dist">${fmt(p.total)}</div></div>`;
+    return `<div class="wp-slot2" ${clickable?`onclick="openAthlete('${escAttr(p.name)}')"`:''}><div class="wp-char">${buildCharacterSvg(Object.assign({}, gear, {_lite:1}))}</div><span class="n2">${rank}</span><div class="wp-name">${esc(p.name)}</div><div class="wp-dist">${fmt(p.total)}</div></div>`;
   };
   return `<div class="wp-tier2"><div class="wp-tier2-h">${esc(heading)}</div><div class="wp-row2">${[6,7,8,9,10].map(slot).join('')}</div></div>`;
 }
@@ -6261,7 +6398,7 @@ function headshotSvg(gear, px){
   const key = px + '|' + JSON.stringify(gear||{});
   let out = _headshotCache.get(key);
   if(out) return uniqSvgIds(out);
-  out = stripSvgAnim(buildCharacterSvg(gear))
+  out = stripSvgAnim(buildCharacterSvg(Object.assign({}, gear, {_lite:1})))
     .replace('viewBox="0 0 260 470" width="178" height="322" class="creator-char"',
              `viewBox="46 6 168 196" width="${px}" height="${px}"`);
   if(_headshotCache.size > 400) _headshotCache.clear();
@@ -6893,6 +7030,7 @@ function updateCreatorPreview(){
   const bike = document.getElementById('creator-stage-bike'); if(bike) bike.innerHTML = svgBike(g);
   const hdr = document.getElementById('creator-hdr-av'); if(hdr) hdr.innerHTML = framedAvatar(name, g, 72);
   const fn = document.getElementById('cp-frame-name'); if(fn) fn.textContent = '🖼️ ' + frameById(g.frame).name;
+  renderTrialNote();
   root.querySelectorAll('[data-f]').forEach(el=>{
     el.classList.toggle(el.classList.contains('creator-swatch') ? 'selected' : 'active', String(g[el.dataset.f])===el.dataset.v);
   });
@@ -7000,13 +7138,16 @@ function renderCreator(){
     colorHtml = `<div class="creator-lock">ปลดล็อกกรอบใหม่ทุกๆ 10 เลเวล — ตอนนี้เลเวล ${level}</div>`;
   } else if(cat==='special'){
     const ap = cx.ap;
-    const card = (val, icon, label, unlocked)=>`<div class="creator-opt-card ${g.skin===val?'active':''}" style="${unlocked?'':'opacity:.4;'}" onclick="${unlocked?`creatorSelect('skin','${val}')`:''}"><span class="opt-ic">${icon}</span>${label}</div>`;
+    // locked auras can be TRIED ON (preview only) — saveCreator refuses to keep them
+    const card = (val, icon, label, unlocked)=>`<div class="creator-opt-card ${g.skin===val?'active':''}" data-f="skin" data-v="${val}" style="${unlocked?'':'opacity:.6;'}" onclick="creatorSelect('skin','${val}')"><span class="opt-ic">${icon}</span>${label}${unlocked?'':'<span class="try-tag">🔒 ลองใส่</span>'}</div>`;
     optionsHtml = card('none','🙂','ปกติ',true)
       + card('superSaiyan','✨','ออร่าซุปเปอร์ไซย่า',saiyanUnlocked)
+      + card('legend99','⚡','ออร่าตำนาน LV99',level >= LEGEND_UNLOCK_LEVEL)
       + Object.keys(AURA_CHALLENGES).map(k=>card(k, AURA_CHALLENGES[k].icon, AURA_CHALLENGES[k].name, ap[k].done)).join('')
-      + `<div class="creator-opt-card ${g.crown==='gold'?'active':''}" data-f="crown" data-v="gold" style="${crownTitles?'':'opacity:.4;'}" onclick="${crownTitles?`creatorSelect('crown',window._creatorGear.crown==='gold'?'none':'gold')`:''}"><span class="opt-ic">👑</span>มงกุฎทองแชมป์</div>`;
+      + `<div class="creator-opt-card ${g.crown==='gold'?'active':''}" data-f="crown" data-v="gold" style="${crownTitles?'':'opacity:.6;'}" onclick="creatorSelect('crown',window._creatorGear.crown==='gold'?'none':'gold')"><span class="opt-ic">👑</span>มงกุฎทองแชมป์${crownTitles?'':'<span class="try-tag">🔒 ลองใส่</span>'}</div>`;
     const locks = [];
     if(!saiyanUnlocked) locks.push(`🔒 ปลดล็อกออร่าซุปเปอร์ไซย่าที่เลเวล ${SAIYAN_UNLOCK_LEVEL} (ตอนนี้เลเวล ${level})`);
+    if(level < LEGEND_UNLOCK_LEVEL) locks.push(`🔒 ⚡ ออร่าตำนาน ปลดล็อกที่เลเวล ${LEGEND_UNLOCK_LEVEL} (เลเวลสูงสุด · ตอนนี้เลเวล ${level})`);
     Object.keys(AURA_CHALLENGES).forEach(k=>{
       const c = AURA_CHALLENGES[k], t = AURA_TARGET[k], p = ap[k];
       if(p.done){ locks.push(`${c.icon} ปลดล็อก${c.name}แล้ว — ใส่ได้ตลอดไป`); return; }
@@ -7015,7 +7156,7 @@ function renderCreator(){
       locks.push(`🔒 ${c.icon} ${c.name}: ${c.goal}<div style="height:6px;background:var(--panel-2);border-radius:4px;margin-top:4px;overflow:hidden;"><div style="height:100%;width:${pct}%;background:var(--purple);"></div></div><span style="font-size:10px;opacity:.8">${now}</span>`);
     });
     locks.push(crownTitles ? `👑 คุณเป็นแชมป์ประจำสัปดาห์มาแล้ว ${crownTitles} สมัย — ใส่มงกุฎได้ตลอดไป (กดซ้ำเพื่อถอด)` : '🔒 ปลดล็อกมงกุฎทองเมื่อได้ที่ 1 ประจำสัปดาห์ (ปั่นหรือวิ่ง) ครั้งแรก — ได้แล้วใช้ได้ตลอดไป');
-    colorHtml = `<div class="creator-lock" style="text-align:left;">ออร่าใส่ได้ทีละ 1 แบบ · นับเฉพาะรายการที่แอดมินอนุมัติแล้ว</div>` + locks.map(t=>`<div class="creator-lock" style="text-align:left;">${t}</div>`).join('');
+    colorHtml = `<div id="trial-note"></div><div class="creator-lock" style="text-align:left;">ออร่าใส่ได้ทีละ 1 แบบ · ของที่ยังไม่ปลดล็อกกด "ลองใส่" ดูได้ แต่บันทึกไม่ได้ · นับเฉพาะรายการที่แอดมินอนุมัติแล้ว</div>` + locks.map(t=>`<div class="creator-lock" style="text-align:left;">${t}</div>`).join('');
   }
 
   const tagSel = h => h.replace(/onclick="creatorSelect\('(\w+)','([^']*)'\)"/g, (m,f,v)=>`${m} data-f="${f}" data-v="${v}"`);
@@ -7062,6 +7203,7 @@ function renderCreator(){
       <button class="creator-btn save" onclick="saveCreator()">💾 บันทึก</button>
     </div>
   `;
+  renderTrialNote();
 }
 
 function randomizeCreator(){
@@ -7091,7 +7233,27 @@ function randomizeCreator(){
   renderCreator();
 }
 
+/* items in the gear the athlete hasn't unlocked yet (being tried on) */
+function creatorTrialItems(name, g){
+  const out = [];
+  if(g.skin==='superSaiyan' && levelInfo(name).level < SAIYAN_UNLOCK_LEVEL) out.push({field:'skin', label:'ออร่าซุปเปอร์ไซย่า'});
+  else if(g.skin==='legend99' && levelInfo(name).level < LEGEND_UNLOCK_LEVEL) out.push({field:'skin', label:'ออร่าตำนาน LV99'});
+  else if(AURA_CHALLENGES[g.skin] && !auraProgress(name)[g.skin].done) out.push({field:'skin', label:AURA_CHALLENGES[g.skin].name});
+  if(g.crown==='gold' && !wpChampionTitles(name)) out.push({field:'crown', label:'มงกุฎทองแชมป์'});
+  return out;
+}
+function renderTrialNote(){
+  const el = document.getElementById('trial-note'); if(!el) return;
+  const t = creatorTrialItems(creatorAthleteName, window._creatorGear||{});
+  el.innerHTML = t.length ? `<div class="trial-note">👀 กำลังลองใส่: <b>${t.map(x=>esc(x.label)).join(', ')}</b> — ยังไม่ปลดล็อก บันทึกไม่ได้ (ตอนบันทึกจะกลับเป็นของเดิม)</div>` : '';
+}
 async function saveCreator(){
+  { const trial = creatorTrialItems(creatorAthleteName, window._creatorGear);
+    if(trial.length){
+      if(!confirm(`${trial.map(x=>x.label).join(', ')} ยังไม่ปลดล็อก — ลองใส่ได้แต่บันทึกไม่ได้\n\nกด "ตกลง" เพื่อบันทึกโดยใช้ของเดิมแทน\nกด "ยกเลิก" เพื่อกลับไปแต่งต่อ`)) return;
+      const prev = (profiles[creatorAthleteName] && profiles[creatorAthleteName].gear) || {};
+      trial.forEach(x=>{ window._creatorGear[x.field] = prev[x.field] || 'none'; });
+    } }
   const name = creatorAthleteName;
   if(!profiles[name]) profiles[name] = {avatar:'🚴', age:null, gender:null, ftp:null, achievements:[], photo:null};
   window._creatorGear.avatarMode = 'classic';
@@ -7099,7 +7261,8 @@ async function saveCreator(){
   if(frameById(window._creatorGear.frame).sponsor && !isSponsor(name)) window._creatorGear.frame='none';
   { const sk = window._creatorGear.skin;
     if(AURA_CHALLENGES[sk] && !auraProgress(name)[sk].done) window._creatorGear.skin='none';
-    if(sk==='superSaiyan' && levelInfo(name).level < SAIYAN_UNLOCK_LEVEL) window._creatorGear.skin='none'; }
+    if(sk==='superSaiyan' && levelInfo(name).level < SAIYAN_UNLOCK_LEVEL) window._creatorGear.skin='none';
+    if(sk==='legend99' && levelInfo(name).level < LEGEND_UNLOCK_LEVEL) window._creatorGear.skin='none'; }
   profiles[name].gear = window._creatorGear;
   markProfileDirty(name);
   const savedLook = await saveProfiles();
@@ -8682,7 +8845,7 @@ function render(){
   };
   AGE_DIVISIONS.forEach(d=>{
     const list = divMembers(BD.data.people, d.id).slice().sort((a,b)=>b.total-a.total);
-    renderBoardCollapsible('lb-age-'+d.id, list, ageRowFn, list[0]?list[0].total:1, 5);
+    renderBoardCollapsible('lb-age-'+d.id, list, ageRowFn, list[0]?list[0].total:1, 10);   // 3 shown, tap to see the top 10
   });
 
   // individual leaderboards
