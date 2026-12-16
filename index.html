@@ -584,6 +584,17 @@
   .user-header .uh-avatar{width:36px !important; height:36px !important;}
   #app{padding-top:8px !important;}
   @media (min-width:700px){ :root{--scene-h:300px;} .crest{width:360px !important;} }
+  .quest-card .qst-head{display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap; font-size:12px; margin:-2px 0 8px; opacity:.9;}
+  .qst{display:flex; gap:10px; align-items:center; padding:8px 0; border-top:1px dashed rgba(122,74,140,.25);}
+  .qst-ic{font-size:22px; width:30px; text-align:center; flex:none;}
+  .qst-main{flex:1; min-width:0;}
+  .qst-top{display:flex; justify-content:space-between; gap:8px; font-size:13px; font-weight:700;}
+  .qst-xp{font-family:var(--mono); color:var(--purple-dk); white-space:nowrap;}
+  .qst-bar{height:8px; border-radius:6px; background:rgba(122,74,140,.15); overflow:hidden; margin-top:4px;}
+  .qst-bar i{display:block; height:100%; background:linear-gradient(90deg,#9B4DCA,#E8A81E); border-radius:6px;}
+  .qst.done .qst-bar i{background:linear-gradient(90deg,#3BA55C,#8CD867);}
+  .qst-pg{font-size:11px; opacity:.75; margin-top:2px; font-family:var(--mono);}
+  .qst.done .qst-lb{text-decoration:none;}
 </style>
 </head>
 <body>
@@ -661,6 +672,7 @@
       </div>
     </div>
 
+    <div id="dash-quest"></div>
     <div class="card" id="sec-office">
       <h2 id="office-title">อันดับสังกัด (EXP รวม)</h2>
       <div id="lb-office"></div>
@@ -747,6 +759,8 @@
         <ul class="rule-list">
           <li>เลือกประเภทกิจกรรม 🚴 ปั่นจักรยาน หรือ 🏃 วิ่ง</li>
           <li>ระบุวันที่ทำกิจกรรม</li>
+          <li><b>ภารกิจ Interval / เซ็ต</b> — ส่งรูปกราฟการฝึกแบบ interval (หัวใจ / วัตต์ / ความเร็ว ขึ้นลงเป็นช่วง) ผ่านปุ่ม 🫀 ในหน้า Account แอดมินตรวจแล้วได้ +100 EXP · สัปดาห์ละ 1 ครั้ง · ไม่อนุมัติอัตโนมัติ</li>
+          <li><b>ภารกิจประจำสัปดาห์</b> (จันทร์–อาทิตย์): ออกกำลังกาย 4 วัน +10 · สะสม 200 EXP +15 · ปั่นหรือวิ่งครั้งเดียวได้ 100 EXP ขึ้นไป (ปั่น 100 กม. / วิ่ง ~29 กม.) +15 — ได้ตรา 🏅 และ EXP โบนัสนับรวมในอันดับ (สูงสุด 40 EXP/สัปดาห์)</li>
           <li><b>รายการที่รอตรวจเกิน 24 ชม.</b> ระบบอนุมัติให้อัตโนมัติ (ยกเว้นรายการที่ถูกปักธงแจ้ง ซึ่งรอแอดมินตัดสิน)</li>
           <li><b>ส่งผลย้อนหลังได้ไม่เกิน 30 วัน</b> — กิจกรรมที่เก่ากว่านั้น (ดูจากวันที่กรอกและวันที่ในรูป) ระบบไม่รับ</li>
           <li>แนบรูปหลักฐาน (สกรีนช็อตแอป เช่น Strava/Garmin หรือรูปหน้าจอนาฬิกา/ไมล์) — <b>บังคับแนบทุกครั้ง</b></li>
@@ -1133,7 +1147,7 @@ document.addEventListener('DOMContentLoaded', ()=>{
 });
 
 // เวอร์ชันไฟล์นี้ — ขึ้น console ทุกครั้งที่เปิดหน้าเว็บ และโชว์เป็นตัวจางๆ มุมล่างของหน้าแอดมิน ใช้เช็คว่าเว็บที่เปิดอยู่จริงเป็นไฟล์ล่าสุดหรือไม่
-const BUILD_STAMP = '2026-12-14-01';
+const BUILD_STAMP = '2026-12-16-03';
 const MIN_ACTIVITY_DATE = '2026-10-01', MIN_ACTIVITY_TH = '1 ต.ค. 2569';
 /* activities are accepted up to 30 days back (club rule, 25 Nov) — and never before the game's start date above */
 const MAX_BACKDATE_DAYS = 30;
@@ -1564,6 +1578,7 @@ function dupeIsCurrent(e){
 }
 function dupeMatchOf(cand, other){
   if(!other || other.id===cand.id || other.status==='rejected' || other.demo) return null;
+  if(isInterval(cand) !== isInterval(other)) return null;
   // 1) a dated, current picture is a new activity — full stop
   if(dupeIsCurrent(cand)) return null;
   const da = dupeDateOf(cand), db = dupeDateOf(other) || other.date;
@@ -1608,7 +1623,7 @@ async function adminDupeScan(btn){
   for(let i=0; i<list.length; i++) for(let j=0; j<i; j++){
     const k = dupeMatchOf(list[i], list[j]); if(k) pairs.push({k, a:list[j], b:list[i]});
   }
-  const row = (e)=>`<a href="javascript:void(0)" onclick="openDetail('${escAttr(e.id)}')">${esc(e.name)} · ${esc(e.date)} · ${e.distanceKm.toFixed(2)} กม.</a> <span style="opacity:.7">(${esc(STATUS_TH[e.status]||e.status)})</span>`;
+  const row = (e)=>`<a href="javascript:void(0)" onclick="openDetail('${escAttr(e.id)}')">${esc(e.name)} · ${esc(e.date)} · ${distLabel(e,2)}</a> <span style="opacity:.7">(${esc(STATUS_TH[e.status]||e.status)})</span>`;
   st.innerHTML = `คำนวณรูปเก่าเพิ่ม ${done} รูป${failed?` · อ่านไม่ได้ ${failed} รูป`:''} · มีลายนิ้วมือแล้ว ${entries.filter(e=>e.aiRead&&e.aiRead.photo_hash).length} รายการ<br>`
     + (pairs.length ? `<b>พบ ${pairs.length} คู่ที่น่าสงสัย</b> (แตะชื่อเพื่อเปิดดู)<ol style="margin:6px 0 0 18px; padding:0;">`
         + pairs.map(p=>`<li style="margin-bottom:6px;">${p.k==='photo'?'🖼️ รูปเดียวกัน':'🔢 ระยะ+เวลาเท่ากัน'}<br>เดิม: ${row(p.a)}<br>ใหม่: ${row(p.b)}</li>`).join('') + '</ol>'
@@ -1707,33 +1722,79 @@ async function lockSeasonDivision(name, date){
   markProfileDirty(name);
   await saveProfiles();
 }
+/* ===== WEEKLY QUESTS (Mon–Sun, club decision 16 Dec 2026) =====
+   Worked out from approved activities only (same rule as EXP), so nothing new is stored or downloaded.
+   Each quest done in a week = a badge + bonus EXP that counts on the boards (season and lifetime). */
+const WEEKLY_QUESTS = [
+  {id:'days4',  icon:'📅', label:'ออกกำลังกาย 4 วันในสัปดาห์',            exp:10, goal:4,   unit:'วัน', prog:L=>new Set(L.map(e=>e.date)).size},
+  {id:'exp200', icon:'⚡', label:'สะสม EXP 200 ในสัปดาห์',                exp:15, goal:200, unit:'EXP', prog:L=>L.reduce((a,e)=>a+expOfEntry(e),0)},
+  {id:'one100', icon:'🔥', label:'ปั่นหรือวิ่งครั้งเดียวได้ 100 EXP ขึ้นไป', exp:15, goal:100, unit:'EXP', prog:L=>Math.max(0,...L.map(expOfEntry))},
+];
+const QUEST_MAX_WEEK = WEEKLY_QUESTS.reduce((a,q)=>a+q.exp,0);
+function questWeekKey(dateKey){ return localDateKey(wpMondayOf(new Date(dateKey+'T00:00:00'))); }
+/* list = one person's counted activities in that week */
+function questStatus(list){
+  return WEEKLY_QUESTS.map(q=>{ const v = q.prog(list); return {q, value:v, done: v >= q.goal}; });
+}
+/* {weekKey: {exp, done:[ids], office}} for one person's counted activities */
+function questWeeks(list){
+  const byWeek = {};
+  list.filter(e=>!isInterval(e)).forEach(e=>{ const w = questWeekKey(e.date); (byWeek[w] = byWeek[w] || []).push(e); });
+  const out = {};
+  Object.entries(byWeek).forEach(([w, L])=>{
+    const st = questStatus(L).filter(x=>x.done);
+    const last = L.slice().sort((a,b)=>a.date<b.date?1:-1)[0];
+    out[w] = {exp: st.reduce((a,x)=>a+x.q.exp,0), done: st.map(x=>x.q.id), office: last.office};
+  });
+  return out;
+}
+function myCountedEntries(){
+  if(!currentUser) return [];
+  const name = `${currentUser.firstName} ${currentUser.lastName}`.trim();
+  return entries.filter(e=>(e.status==='approved'||e.status==='flagged') && (e.employeeId ? e.employeeId===currentUser.employeeId : e.name===name));
+}
 function computeSeasonBoard(x){
   const people = {}, offices = {};
   entries.forEach(e=>{
     if(!seasonCounts(e, x)) return;
     const k = e.employeeId || ('n:'+e.name);
-    const p = people[k] || (people[k] = {empId:e.employeeId||null, name:e.name, office:e.office, lastDate:'', rideKm:0, runKm:0});
+    const p = people[k] || (people[k] = {empId:e.employeeId||null, name:e.name, office:e.office, lastDate:'', rideKm:0, runKm:0, list:[]});
+    p.list.push(e);
     if(e.type==='ride') p.rideKm += e.distanceKm; else p.runKm += e.distanceKm;
+    if(isInterval(e)){ p.intervalExp = (p.intervalExp||0) + INTERVAL_EXP; if(e.type==='ride') p.intRide = (p.intRide||0) + INTERVAL_EXP; else p.intRun = (p.intRun||0) + INTERVAL_EXP; }
     if(e.date >= p.lastDate){ p.lastDate = e.date; p.office = e.office; p.name = e.name; }
     const o = offices[e.office] || (offices[e.office] = {office:e.office, rideKm:0, runKm:0, ids:new Set(), mem:{}});
     if(e.type==='ride') o.rideKm += e.distanceKm; else o.runKm += e.distanceKm;
+    if(isInterval(e)){ if(e.type==='ride') o.intRide = (o.intRide||0) + INTERVAL_EXP; else o.intRun = (o.intRun||0) + INTERVAL_EXP; }
     o.ids.add(k);
     // per-office member totals: someone who moved office mid-season shows under BOTH offices with the part earned there,
     // so the member list always adds up to the office total
     const m = o.mem[k] || (o.mem[k] = {k, empId:e.employeeId||null, rideExp:0, runExp:0});
-    if(e.type==='ride') m.rideExp += e.distanceKm*EXP_PER_KM.ride; else m.runExp += e.distanceKm*EXP_PER_KM.run;
+    if(e.type==='ride') m.rideExp += expOfEntry(e); else m.runExp += expOfEntry(e);
+  });
+  // weekly-quest bonus: credited to the person, and to the office they were in when the week's last activity was sent
+  Object.entries(people).forEach(([k,p])=>{
+    p.questExp = 0; p.questDone = 0;
+    Object.values(questWeeks(p.list)).forEach(w=>{
+      p.questExp += w.exp; p.questDone += w.done.length;
+      const o = offices[w.office]; if(!o || !w.exp) return;
+      o.questExp = (o.questExp||0) + w.exp;
+      const m = o.mem[k] || (o.mem[k] = {k, empId:p.empId, rideExp:0, runExp:0});
+      m.questExp = (m.questExp||0) + w.exp;
+    });
   });
   const ppl = Object.values(people).map(p=>{
     const prof = profiles[p.name], snap = seasonDivSnap(p.name, x);
-    const rideExp = p.rideKm*EXP_PER_KM.ride, runExp = p.runKm*EXP_PER_KM.run;
-    return {empId:p.empId, name:p.name, office:p.office, rideKm:p.rideKm, runKm:p.runKm, rideExp, runExp, total:rideExp+runExp,
+    const rideExp = p.rideKm*EXP_PER_KM.ride + (p.intRide||0), runExp = p.runKm*EXP_PER_KM.run + (p.intRun||0);
+    return {empId:p.empId, name:p.name, office:p.office, rideKm:p.rideKm, runKm:p.runKm, rideExp, runExp, questExp:p.questExp, questDone:p.questDone,
+      total:rideExp+runExp+p.questExp,
       div: snap ? snap.div : calcAgeDivision(p.name, divRefYearBE(x)), divLocked: !!snap,
       beginner: snap ? !!snap.beginner : isBeginnerNow(prof)};
   });
   const offs = Object.values(offices).map(o=>{
-    const rideExp = o.rideKm*EXP_PER_KM.ride, runExp = o.runKm*EXP_PER_KM.run;
-    const members = Object.values(o.mem).map(m=>({empId:m.empId, name:(people[m.k]||{}).name||'', total:m.rideExp+m.runExp})).sort((a,b)=>b.total-a.total);
-    return {office:o.office, rideKm:o.rideKm, runKm:o.runKm, rideExp, runExp, total:rideExp+runExp, n:o.ids.size, members};
+    const rideExp = o.rideKm*EXP_PER_KM.ride + (o.intRide||0), runExp = o.runKm*EXP_PER_KM.run + (o.intRun||0);
+    const members = Object.values(o.mem).map(m=>({empId:m.empId, name:(people[m.k]||{}).name||'', total:m.rideExp+m.runExp+(m.questExp||0)})).sort((a,b)=>b.total-a.total);
+    return {office:o.office, rideKm:o.rideKm, runKm:o.runKm, rideExp, runExp, questExp:o.questExp||0, total:rideExp+runExp+(o.questExp||0), n:o.ids.size, members};
   }).sort((a,b)=>b.total-a.total);
   return {people:ppl, offices:offs};
 }
@@ -1913,6 +1974,32 @@ function ssSponsorStyle(tag){
   st.textContent = `.wp-box.wp-ss .wp-row::before{background:${url} 50% 0/84px 50px repeat, radial-gradient(ellipse 70% 55% at 50% 72%, rgba(255,232,160,.45), rgba(255,232,160,0) 70%), ${stripes}, linear-gradient(180deg,#8A33BC 0%,#5A1484 55%,#3A0A5C 100%);}
     .wp-box.wp-ss.wp-run .wp-row::before{background:${url} 50% 0/84px 50px repeat, radial-gradient(ellipse 70% 55% at 50% 72%, rgba(230,255,200,.4), rgba(230,255,200,0) 70%), ${stripes}, linear-gradient(180deg,#2FA898 0%,#17675E 55%,#0B3F39 100%);}`;
 }
+/* this week's quests for the signed-in member (shown on the dashboard and the SS tab) */
+function questCardHtml(){
+  if(!currentUser) return '';
+  const mine = myCountedEntries();
+  const wk = localDateKey(wpMondayOf(new Date()));
+  const thisWeek = mine.filter(e=>!isInterval(e) && questWeekKey(e.date)===wk);
+  const st = questStatus(thisWeek);
+  const earned = st.filter(x=>x.done).reduce((a,x)=>a+x.q.exp,0);
+  const allWeeks = questWeeks(mine), badges = Object.values(allWeeks).reduce((a,w)=>a+w.done.length,0);
+  const pend = entries.filter(e=>e.status==='pending' && questWeekKey(e.date||'2000-01-01')===wk
+     && (e.employeeId ? e.employeeId===currentUser.employeeId : e.name===`${currentUser.firstName} ${currentUser.lastName}`.trim())).length;
+  const sun = new Date(wpMondayOf(new Date())); sun.setDate(sun.getDate()+6);
+  const left = Math.max(0, Math.ceil((sun.setHours(23,59,59,999) - Date.now())/DAY_MS));
+  const rows = st.map(({q,value,done})=>{
+    const pct = Math.min(100, value/q.goal*100);
+    const shown = `${Math.round(Math.min(value,q.goal))}/${q.goal} ${q.unit}`;
+    return `<div class="qst${done?' done':''}"><div class="qst-ic">${done?'🏅':q.icon}</div>
+      <div class="qst-main"><div class="qst-top"><span class="qst-lb">${esc(q.label)}</span><span class="qst-xp">+${q.exp} EXP</span></div>
+      <div class="qst-bar"><i style="width:${pct.toFixed(0)}%"></i></div><div class="qst-pg">${done?'สำเร็จแล้ว ✓':shown}</div></div></div>`;
+  }).join('');
+  return `<div class="card quest-card"><h2>⚔️ ภารกิจประจำสัปดาห์</h2>
+    <div class="qst-head"><span>ได้แล้ว <b>${earned}</b>/${QUEST_MAX_WEEK} EXP สัปดาห์นี้</span><span>เหลือ ${left} วัน · ตราสะสม 🏅 ${badges}</span></div>
+    ${rows}
+    <div class="note-small" style="margin-top:6px;">นับจากกิจกรรมที่อนุมัติแล้ว (จันทร์–อาทิตย์) · โบนัสนับรวมใน EXP และอันดับ${pend?` · มีรายการรอตรวจ ${pend} รายการ จะนับเมื่ออนุมัติ`:''}</div>
+  </div>`;
+}
 function renderSSPage(){
   renderSSBar();
   const box = document.getElementById('ss-boards'); if(!box) return;
@@ -1964,7 +2051,7 @@ function renderSSPage(){
   };
   ssSponsorStyle(tag);
   const podiums = sport('rideExp','ปั่นจักรยาน','',5) + sport('runExp','วิ่ง','wp-run',5);
-  box.innerHTML = podiums + `<div class="card"><h2>👑 อันดับรวม ${tag}${D.frozen?' (ผลสุดท้าย)':''}</h2>${topList(D.people, 10)}</div>` + myDiv + offices + rules;
+  box.innerHTML = questCardHtml() + podiums + `<div class="card"><h2>👑 อันดับรวม ${tag}${D.frozen?' (ผลสุดท้าย)':''}</h2>${topList(D.people, 10)}</div>` + myDiv + offices + rules;
 }
 /* compact strip appears under the menu once the full panel has scrolled out of view */
 (function(){
@@ -3252,7 +3339,7 @@ function renderSameDayNotice(){
   const waiting = list.some(x=>x.status!=='approved');
   el.innerHTML = `<div class="exif-badge ${waiting?'warn':'neutral'}" style="margin:-4px 0 12px;"><div>
       📋 วันที่ ${esc(date)} คุณส่งไว้แล้ว ${list.length} รายการ:
-      ${list.map(x=>`<br>• ${x.type==='ride'?'🚴 ปั่น':'🏃 วิ่ง'} ${x.distanceKm.toFixed(2)} กม. — ${STATUS_TH[x.status]||x.status}`).join('')}
+      ${list.map(x=>`<br>• ${x.type==='ride'?'🚴 ปั่น':'🏃 วิ่ง'} ${distLabel(x,2)} — ${STATUS_TH[x.status]||x.status}`).join('')}
       ${waiting ? `<br><b>รายการที่รอตรวจสอบไม่ต้องส่งซ้ำ</b> แอดมินจะตรวจจากรูปเดิมและแก้ระยะให้ถ้าอ่านผิด ส่งเพิ่มเฉพาะเมื่อเป็นกิจกรรมคนละครั้งกัน` : 'ส่งเพิ่มได้ถ้าเป็นกิจกรรมคนละครั้งกัน'}
     </div></div>`;
 }
@@ -4183,6 +4270,84 @@ function tooOldMessage(why){
   return `ไม่รับกิจกรรมนี้ — ${why} เก่ากว่า ${MAX_BACKDATE_DAYS} วัน\nระบบรับผลย้อนหลังได้ไม่เกิน ${MAX_BACKDATE_DAYS} วัน (ตั้งแต่ ${minActivityTh()} เป็นต้นไป)\n\n(ถ้าเป็นกิจกรรมใหม่แต่ระบบอ่านวันที่ในรูปผิด ให้แคปหน้าจอใหม่ให้เห็นวันที่ชัด ๆ หรือติดต่อแอดมิน)`;
 }
 
+
+/* ===== INTERVAL / SET QUEST — picture of the session's graphs, approved by hand (never automatically) ===== */
+function myIntervalThisWeek(dateKey){
+  if(!currentUser) return null;
+  const name = `${currentUser.firstName} ${currentUser.lastName}`.trim(), wk = questWeekKey(dateKey);
+  return entries.find(e=>isInterval(e) && e.status!=='rejected' && questWeekKey(e.date)===wk
+    && (e.employeeId ? e.employeeId===currentUser.employeeId : e.name===name)) || null;
+}
+function intSetType(t){ window._intType = t; document.querySelectorAll('#int-type-toggle .type-btn').forEach(b=>b.classList.toggle('active', b.dataset.t===t)); }
+function openIntervalForm(){
+  if(!currentUser){ alert('กรุณาเข้าสู่ระบบก่อน'); return; }
+  window._intPhoto = null; window._intType = 'ride';
+  const today = localDateKey();
+  const sheet = document.getElementById('detail-sheet');
+  document.getElementById('detail-modal').classList.add('open');
+  sheet.innerHTML = `
+    <div class="modal-title">🫀 ภารกิจ Interval / เซ็ต</div>
+    <div class="modal-sub">ส่งรูปการฝึกแบบ interval หรือทำเป็นเซ็ต · แอดมินตรวจแล้วได้ <b>+${INTERVAL_EXP} EXP</b> · ส่งได้สัปดาห์ละ 1 ครั้ง (จันทร์–อาทิตย์)</div>
+    <div class="note-small" style="text-align:left; background:var(--panel-2); border-radius:10px; padding:10px 12px; margin:10px 0; line-height:1.6;">
+      <b>รูปที่ผ่าน ต้องเห็นอย่างน้อย 1 กราฟที่ขึ้นลงเป็นช่วง ๆ ชัดเจน</b><br>
+      • กราฟหัวใจ (HR) ขึ้นสูง–ลงพักสลับกันเป็นรอบ<br>
+      • กราฟวัตต์ (Power) ของจักรยาน เป็นแท่ง/ขั้นบันไดตามเซ็ต<br>
+      • กราฟความเร็ว/เพซ เร่ง–ผ่อนสลับเป็นรอบ<br>
+      • หรือหน้า "รอบ/Laps/Intervals" ที่เห็นเวลาแต่ละเซ็ต<br>
+      ต้องเห็นวันที่ของกิจกรรมในรูป · ส่งรวมหลายภาพมาเป็นภาพเดียวได้
+    </div>
+    <div class="type-toggle" id="int-type-toggle">
+      <div class="type-btn active" data-t="ride" onclick="intSetType('ride')">🚴 ปั่นจักรยาน</div>
+      <div class="type-btn" data-t="run" onclick="intSetType('run')">🏃 วิ่ง</div>
+    </div>
+    <div class="field"><label>วันที่ฝึก</label><input type="date" id="int-date" value="${today}" max="${today}" min="${minActivityDate()}"></div>
+    <div class="field"><label>รายละเอียดเซ็ต (เช่น 5×3 นาที Z4 พัก 2 นาที)</label><input type="text" id="int-note" maxlength="120" placeholder="5×3 นาที Z4 พัก 2 นาที"></div>
+    <div class="field"><label>รูปกราฟ</label><input type="file" id="int-file" accept="image/*" onchange="intervalPickPhoto(this)"></div>
+    <img id="int-prev" alt="" style="display:none; width:100%; border-radius:10px; margin-bottom:10px;">
+    <div id="int-week" class="note-small" style="text-align:left; margin-bottom:10px;"></div>
+    <button class="submit-btn" id="int-send" onclick="submitInterval()">ส่งให้แอดมินตรวจ</button>
+    <button class="report-btn" style="margin-top:8px;" onclick="closeDetail()">ยกเลิก</button>`;
+  const upd = ()=>{ const d = document.getElementById('int-date').value, x = d && myIntervalThisWeek(d);
+    document.getElementById('int-week').innerHTML = x ? `⚠ สัปดาห์นี้คุณส่งภารกิจ Interval แล้ว (${esc(STATUS_TH[x.status]||x.status)}) — ส่งได้สัปดาห์ละ 1 ครั้ง` : ''; };
+  document.getElementById('int-date').onchange = upd; upd();
+}
+async function intervalPickPhoto(inp){
+  const f = inp.files && inp.files[0]; if(!f) return;
+  try{ window._intPhoto = await resizeImage(f, 1280, 0.8); }catch(e){ alert(e.message||'เปิดรูปไม่ได้'); return; }
+  const im = document.getElementById('int-prev'); im.src = window._intPhoto; im.style.display = 'block';
+}
+async function submitInterval(){
+  const btn = document.getElementById('int-send');
+  const type = window._intType || 'ride';
+  const date = document.getElementById('int-date').value;
+  const detail = document.getElementById('int-note').value.trim();
+  if(!window._intPhoto){ alert('กรุณาเลือกรูปกราฟ'); return; }
+  if(!date || date > localDateKey()){ alert('กรุณาเลือกวันที่ฝึกให้ถูกต้อง'); return; }
+  { const old = tooOldReason(date); if(old){ alert(tooOldMessage(old)); return; } }
+  const prev = myIntervalThisWeek(date);
+  if(prev){ alert(`สัปดาห์นี้คุณส่งภารกิจ Interval ไปแล้ว (${STATUS_TH[prev.status]||prev.status}) — ส่งได้สัปดาห์ละ 1 ครั้ง`); return; }
+  if(!currentUser.consent){ alert('บัญชีของคุณยังไม่ได้ยินยอมเปิดเผยข้อมูล'); return; }
+  if(btn){ btn.disabled = true; btn.textContent = 'กำลังส่ง…'; }
+  try{
+    const name = `${currentUser.firstName} ${currentUser.lastName}`.trim();
+    const photoHash = await photoHashOf(window._intPhoto);
+    const flags = ['ภารกิจ Interval / เซ็ต — แอดมินตรวจกราฟในรูปก่อนอนุมัติ (+' + INTERVAL_EXP + ' EXP)'];
+    const reused = entries.find(o=>isInterval(o) && o.status!=='rejected' && photoHashDist(photoHash, o.aiRead && o.aiRead.photo_hash) <= DUPE_SAME_PIC);
+    if(reused) flags.push(`อาจใช้รูปซ้ำ — เหมือนรูป Interval ที่เคยส่งแล้ว (วันที่ ${reused.date})`);
+    const entryId = Date.now().toString() + '-' + Math.random().toString(36).slice(2,6);
+    const photoUrl = await savePhotoBlob(entryId, window._intPhoto);
+    if(!photoUrl){ alert('อัปโหลดรูปไม่สำเร็จ — ลองใหม่อีกครั้ง'); return; }
+    markEntryDirty(entryId);
+    entries.push({id:entryId, employeeId:currentUser.employeeId, durationMin:null, name, office:currentUser.office, type, date,
+      distanceKm:0, note: detail ? ('Interval: '+detail) : 'Interval', consent:true, exifDate:null,
+      aiRead:{kind:'interval', photo_hash:photoHash||undefined, detail}, flags, communityFlags:[], photoUrl,
+      status:'pending', submittedAt:new Date().toISOString()});
+    const ok = await persist();
+    if(!ok){ entries = entries.filter(x=>x.id!==entryId); if(window._dirtyEntries) window._dirtyEntries.delete(entryId); alert('บันทึกไม่สำเร็จ — ลองใหม่อีกครั้ง'); return; }
+    closeDetail(); render();
+    alert(`ส่งภารกิจ Interval แล้ว ✓\nแอดมินจะตรวจกราฟในรูป ถ้าผ่านได้ +${INTERVAL_EXP} EXP\n(ภารกิจนี้ไม่อนุมัติอัตโนมัติ ต้องรอแอดมิน)`);
+  } finally { if(btn){ btn.disabled = false; btn.textContent = 'ส่งให้แอดมินตรวจ'; } }
+}
 async function submitEntry(){
   if(window._submitting) return;          // ignore double-taps while the photo is still uploading
   window._submitting = true;
@@ -4597,7 +4762,12 @@ function defaultGear(){
 const EXP_PER_KM = {ride:1, run:3.5};
 const MAX_LEVEL = 99;
 
-function expOfEntry(e){ return e.distanceKm * (EXP_PER_KM[e.type] || 1); }
+/* interval / set workouts (club rule, 16 Dec 2026): a picture of the session's graphs, approved by an admin by hand,
+   is worth a fixed 100 EXP — no distance. Stored as an entry with distance 0 and ai_read.kind = 'interval'. */
+const INTERVAL_EXP = 100;
+function distLabel(e, d){ return isInterval(e) ? `🫀 Interval +${INTERVAL_EXP} EXP` : `${e.distanceKm.toFixed(d==null?2:d)} กม.`; }
+function isInterval(e){ return !!(e && e.aiRead && e.aiRead.kind==='interval'); }
+function expOfEntry(e){ return isInterval(e) ? INTERVAL_EXP : e.distanceKm * (EXP_PER_KM[e.type] || 1); }
 
 function totalExpFor(name){
   return entries
@@ -7125,7 +7295,8 @@ function buildAthleteProfileHtml(name, opts){
       <button class="ai-fill-btn" style="padding:9px;" onclick="editAthlete('${escAttr(name)}')">✎ แก้ไขข้อมูลส่วนตัว</button>
     </div>
     ` : `<div class="note-small" style="margin:12px 0;">🔒 ดูอย่างเดียว — แก้ไขได้เฉพาะเจ้าของบัญชี</div>`}
-    ${opts.showSubmitCta ? `<button class="submit-btn" style="margin-bottom:14px;" onclick="goToSubmitForm()">➕ ส่งผลกิจกรรม</button>` : ''}
+    ${opts.showSubmitCta ? `<button class="submit-btn" style="margin-bottom:8px;" onclick="goToSubmitForm()">➕ ส่งผลกิจกรรม</button>
+      <button class="submit-btn" style="margin-bottom:14px; background:linear-gradient(180deg,#E8A81E,#C27C0E); box-shadow:0 4px 0 #8A5600;" onclick="openIntervalForm()">🫀 ส่งภารกิจ Interval / เซ็ต (+${INTERVAL_EXP} EXP)</button>` : ''}
 
     <div class="type-toggle">
       <div class="type-btn ${athleteState.type==='ride'?'active':''}" data-t="ride" onclick="setAthleteType('ride')">🚴 ปั่นจักรยาน</div>
@@ -7162,7 +7333,7 @@ function buildAthleteProfileHtml(name, opts){
               <div class="lb-sub" style="white-space:normal; font-weight:700;">${STATUS_TH[e.status]||esc(e.status)}</div>
               ${why ? `<div class="lb-sub" style="white-space:normal;">${esc(why.slice(0,110))}${why.length>110?'…':''}</div>` : ''}</div>
             <div style="flex:1"></div>
-            <div class="lb-val">${e.distanceKm.toFixed(1)} กม.</div>
+            <div class="lb-val">${distLabel(e,1)}</div>
           </div>`; }).join('')}</div>
         <div class="note-small" style="text-align:left; margin:4px 0 10px;">แตะรายการเพื่อดูรายละเอียด แก้ระยะ หรือยกเลิก — ไม่ต้องอัปโหลดซ้ำ แอดมินจะตรวจจากรูปเดิม</div>`;
     })() : ''}
@@ -7173,7 +7344,7 @@ function buildAthleteProfileHtml(name, opts){
         <div style="font-size:16px;">${e.type==='ride'?'🚴':'🏃'}</div>
         <div class="lb-info"><div class="lb-name">${esc(e.date)}</div><div class="lb-sub">${e.status==='flagged'?'🚩 ถูกแจ้งตรวจสอบ':'อนุมัติแล้ว'}</div></div>
         <div style="flex:1"></div>
-        <div class="lb-val">${e.distanceKm.toFixed(1)} กม.</div>
+        <div class="lb-val">${distLabel(e,1)}</div>
         ${owner ? `<button type="button" class="ai-fill-btn" style="margin:0 0 0 8px; padding:6px 10px; font-size:11px;" onclick="event.stopPropagation(); openShareCard('${escAttr(e.id)}')">📤 Share</button>` : ''}
       </div>`).join('') : `<div class="empty">ยังไม่มีข้อมูล${athleteState.type==='ride'?'ปั่นจักรยาน':'วิ่ง'}</div>`}
     </div>
@@ -7450,7 +7621,7 @@ function openDetail(id){
     <div class="modal-sub">${esc(e.office)} · ${esc(e.date)}</div>
     ${entryPhotoImg(e, "modal-img")}
     <div class="modal-stat-grid">
-      <div class="stat"><div class="k">ระยะทาง</div><div class="v lime">${e.distanceKm.toFixed(2)} กม.</div></div>
+      <div class="stat"><div class="k">ระยะทาง</div><div class="v lime">${distLabel(e,2)}</div></div>
       <div class="stat"><div class="k">สถานะ</div><div class="v">${e.status==='approved'?'อนุมัติแล้ว':e.status==='flagged'?'ถูกแจ้งตรวจสอบ':e.status==='rejected'?'ถูกปฏิเสธ':'รอตรวจสอบ'}</div></div>
     </div>
     ${e.aiRead ? `<div class="lb-sub">🤖 AI อ่านได้: ${esc(e.aiRead.distance_km??'-')} กม. · วันที่ในภาพ: ${esc(e.aiRead.activity_date||'-')}</div>` : ''}
@@ -8464,6 +8635,7 @@ function render(){
   // office leaderboard + Age Ranking — EXP of the running season (or the one that just ended, frozen until the next one
   // starts). Before any season exists it falls back to lifetime EXP. Bars are split: purple = from riding, coral = from running.
   const BD = boardData();               // season board (Age Ranking below)
+  { const dq = document.getElementById('dash-quest'); if(dq) dq.innerHTML = questCardHtml(); }
   const OB = lifetimeBoard();           // office board: lifetime EXP since the game started (season EXP is on the SS tab)
   const officeArr = OB.data.offices.slice().sort((a,b)=>b.total-a.total);
   const lbOffice = document.getElementById('lb-office');
@@ -8593,7 +8765,7 @@ function render(){
       <div class="lb-thumb">${avatarThumb(e.name, 42)}</div>
       <div class="lb-info"><div class="lb-name">${e.type==='ride'?'🚴':'🏃'} ${esc(e.name)}${e.communityFlags&&e.communityFlags.length?` <span style="color:var(--red);">🚩${e.communityFlags.length}</span>`:''}</div><div class="lb-sub">${esc(e.office)} · ${esc(e.date)}</div></div>
       <div class="lb-bar-track"><div class="lb-bar-fill ${e.type==='ride'?'lime':'coral'}" style="width:${(e.distanceKm/feedMax*100).toFixed(0)}%"></div></div>
-      <div class="lb-val">${e.distanceKm.toFixed(1)} กม.</div>
+      <div class="lb-val">${distLabel(e,1)}</div>
     </div>`).join('') : `<div class="empty">ยังไม่มีรายการ</div>`;
 
   // admin queue — filtered + checkbox-selectable for bulk actions
@@ -8621,7 +8793,7 @@ function render(){
             <label style="display:flex; gap:8px; align-items:flex-start; flex:1; cursor:pointer;">
               <input type="checkbox" class="admin-check" value="${esc(e.id)}" ${adminSelected.has(e.id)?'checked':''} onchange="adminToggleSelect('${escAttr(e.id)}', this.checked)" style="margin-top:3px;">
               <div><div class="queue-name">${e.type==='ride'?'🚴':'🏃'} ${esc(e.name)} ${e.status==='flagged'?'<span class="flag warn">🚩 ถูกแจ้งโดยผู้ใช้อื่น</span>':''}</div>
-              <div class="queue-meta">${esc(e.office)} · ${esc(e.date)} · ${e.distanceKm.toFixed(2)} กม.</div></div>
+              <div class="queue-meta">${esc(e.office)} · ${esc(e.date)} · ${distLabel(e,2)}</div></div>
             </label>
           </div>
           ${shownFlags(e).length ? `<div class="queue-flags">${shownFlags(e).map(f=>`<span class="flag warn">⚠ ${esc(f)}</span>`).join('')}</div>` : `<div class="queue-flags"><span class="flag ok">✓ ไม่พบความผิดปกติ</span></div>`}
