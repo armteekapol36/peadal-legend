@@ -676,6 +676,7 @@
       </div>
     </div>
 
+    <div id="dash-results"></div>
     <div id="dash-quest"></div>
     <div class="card" id="sec-office">
       <h2 id="office-title">อันดับสังกัด (EXP รวม)</h2>
@@ -896,6 +897,7 @@
   <div class="page" id="page-me">
 
     <div id="me-profile-section">
+      <div id="me-results"></div>
       <div class="card" id="me-profile-card"></div>
       <div class="card">
         <h2>ค้นหานักกีฬา</h2>
@@ -961,6 +963,8 @@
             <option value="all">ทุกประเภท</option>
             <option value="ride">🚴 ปั่น</option>
             <option value="run">🏃 วิ่ง</option>
+            <option value="interval">🫀 Interval / เซ็ต</option>
+            <option value="normal">กิจกรรมปกติ (ไม่รวม Interval)</option>
           </select>
         </div>
       </div>
@@ -1151,7 +1155,7 @@ document.addEventListener('DOMContentLoaded', ()=>{
 });
 
 // เวอร์ชันไฟล์นี้ — ขึ้น console ทุกครั้งที่เปิดหน้าเว็บ และโชว์เป็นตัวจางๆ มุมล่างของหน้าแอดมิน ใช้เช็คว่าเว็บที่เปิดอยู่จริงเป็นไฟล์ล่าสุดหรือไม่
-const BUILD_STAMP = '2026-12-17-02';
+const BUILD_STAMP = '2026-12-17-03';
 const MIN_ACTIVITY_DATE = '2026-10-01', MIN_ACTIVITY_TH = '1 ต.ค. 2569';
 /* activities are accepted up to 30 days back (club rule, 25 Nov) — and never before the game's start date above */
 const MAX_BACKDATE_DAYS = 30;
@@ -1191,10 +1195,11 @@ if(SUPABASE_URL.includes('YOUR_PROJECT_ID') || SUPABASE_ANON_KEY === 'YOUR_ANON_
 
 /* Supabase/PostgREST silently caps a response at 1000 rows (max-rows). A plain select() would quietly drop
    everything past that — leaderboards would just be wrong. Page through with range() until a short page. */
-async function fetchAll(table, cols, orderCol, asc, pk){
+async function fetchAll(table, cols, orderCol, asc, pk, filt){
   const PAGE = 1000, out = [];
   for(let from=0; ; from+=PAGE){
     let q = sb.from(table).select(cols);
+    if(filt) q = filt(q);
     if(orderCol) q = q.order(orderCol, {ascending: !!asc});
     if(pk && pk!==orderCol) q = q.order(pk, {ascending:true});   // unique tiebreaker: equal sort values would otherwise skip/duplicate rows across pages
     const {data, error} = await q.range(from, from+PAGE-1);
@@ -1218,6 +1223,38 @@ function dbErr(where, err){
 function markLoadError(what, err){
   dbErr('load '+what, err);
   window._loadError = true;
+}
+/* ===== maintenance / database-down mode =====
+   When the activity list cannot be loaded at all (Supabase over quota/restricted, outage, no internet), the app keeps
+   showing the copy saved on this phone, says so plainly, and refuses new submissions instead of uploading a photo
+   that then fails to save. Cleared automatically by the next successful load. */
+function dbDownKind(err){
+  const m = String((err && (err.message||err.code||err.status)) || err || '').toLowerCase();
+  if(typeof navigator!=='undefined' && navigator.onLine===false) return 'offline';
+  if(/restrict|quota|exceed|402|payment|suspend|paused|inactive/.test(m)) return 'quota';
+  return 'down';
+}
+function setDbDown(down, err){
+  const was = !!window._dbDown;
+  window._dbDown = !!down;
+  window._dbDownKind = down ? dbDownKind(err) : null;
+  if(down) window._dbDownSince = window._dbDownSince || Date.now(); else window._dbDownSince = null;
+  if(was !== !!down && typeof renderBanner==='function') renderBanner();
+}
+function dbWriteBlocked(){
+  if(!window._dbDown) return false;
+  alert(window._dbDownKind==='offline'
+    ? 'ตอนนี้ไม่มีอินเทอร์เน็ต — ส่งผล/บันทึกไม่ได้ ต่ออินเทอร์เน็ตแล้วลองใหม่อีกครั้งครับ'
+    : 'ระบบฐานข้อมูลปิดปรับปรุงชั่วคราว — ยังส่งผล/บันทึกไม่ได้\nข้อมูลเดิมไม่หาย เก็บรูปไว้ก่อน แล้วส่งใหม่เมื่อระบบกลับมาครับ');
+  return true;
+}
+async function retryDb(btn){
+  if(btn){ btn.disabled = true; btn.textContent = 'กำลังลองเชื่อมต่อ…'; }
+  window._loadError = false;
+  try{ await loadAccounts(); await Promise.all([loadEntries(), loadProfiles(), loadSettings(), loadSeasons()]); }catch(e){}
+  if(typeof syncCurrentUser==='function') syncCurrentUser();
+  render();
+  if(window._dbDown) alert('ยังเชื่อมต่อฐานข้อมูลไม่ได้ — ลองใหม่อีกครั้งภายหลังครับ');
 }
 
 
@@ -1444,21 +1481,92 @@ async function askAutoApprove(){
   if(_autoApproveAsked) return 0; _autoApproveAsked = true;
   try{ const {data, error} = await sb.rpc('auto_approve_stale'); return error ? 0 : (Number(data)||0); }catch(e){ return 0; }
 }
+/* ===== entries: local copy + "what changed since last time" (migration_21) =====
+   The phone keeps every activity row in IndexedDB. Each load asks the server only for rows whose updated_at moved
+   (stamped by the database) and for ids in entries_deleted, with a 5-minute overlap so a slow write is never missed.
+   Falls back to the old full download when: no copy yet, copy older than 30 days, the server has no updated_at
+   column (migration_21 not run), or anything about the delta goes wrong. */
+const IDB = {
+  _db:null,
+  open(){
+    if(this._db) return this._db;
+    this._db = new Promise((res)=>{
+      try{
+        const rq = indexedDB.open('peadal', 1);
+        rq.onupgradeneeded = ()=>{ try{ rq.result.createObjectStore('kv'); }catch(e){} };
+        rq.onsuccess = ()=>res(rq.result); rq.onerror = ()=>res(null); rq.onblocked = ()=>res(null);
+      }catch(e){ res(null); }
+    });
+    return this._db;
+  },
+  async get(k){ const db = await this.open(); if(!db) return null;
+    return new Promise(res=>{ try{ const r = db.transaction('kv','readonly').objectStore('kv').get(k); r.onsuccess=()=>res(r.result||null); r.onerror=()=>res(null); }catch(e){ res(null); } }); },
+  async set(k,v){ const db = await this.open(); if(!db) return false;
+    return new Promise(res=>{ try{ const t = db.transaction('kv','readwrite'); t.objectStore('kv').put(v,k); t.oncomplete=()=>res(true); t.onerror=()=>res(false); t.onabort=()=>res(false); }catch(e){ res(false); } }); },
+};
+const ENTRY_CACHE = 'entries_v1', ENTRY_CACHE_MAX_AGE = 30*86400000, SYNC_OVERLAP = 5*60000;
+let _entryCache = null;            // {rows:[raw rows], cursor, delCursor, at}
+function rowToEntry(r){
+  return {
+    id:r.id, employeeId:r.employee_id||null, durationMin:r.duration_min||null, name: nameForEmployee(r.employee_id, r.name), office:r.office, type:r.type,
+    distanceKm:Number(r.distance_km), date:r.date, status:r.status,
+    flags:r.flags||[], communityFlags:r.community_flags||[],
+    note:r.note||'', aiRead:r.ai_read||null,
+    photoUrl:r.photo_url||null, demo:r.demo||false,
+    exifDate:r.exif_date||null,
+    submittedAt:r.submitted_at, receivedAt:r.received_at||null, updatedAt:r.updated_at||null,
+  };
+}
+function maxIso(a, b){ if(!a) return b||null; if(!b) return a; return Date.parse(a) >= Date.parse(b) ? a : b; }
+function sortEntryRows(rows){
+  return rows.sort((a,b)=>{ const x = String(b.submitted_at||''), y = String(a.submitted_at||''); return x<y?-1:x>y?1:(a.id<b.id?-1:a.id>b.id?1:0); });
+}
+async function loadEntriesFull(){
+  const data = await fetchAll('entries', '*', 'submitted_at', false, 'id');
+  const hasUpd = !!(data.length && ('updated_at' in data[0]));
+  let cursor = null; if(hasUpd) data.forEach(r=>{ cursor = maxIso(cursor, r.updated_at); });
+  return {rows:data, cursor: hasUpd ? (cursor || new Date().toISOString()) : null, delCursor: hasUpd ? (cursor || new Date().toISOString()) : null, at:Date.now()};
+}
+async function loadEntriesDelta(c){
+  const since = new Date(Date.parse(c.cursor) - SYNC_OVERLAP).toISOString();
+  const delSince = new Date(Date.parse(c.delCursor || c.cursor) - SYNC_OVERLAP).toISOString();
+  const [changed, delRes] = await Promise.all([
+    fetchAll('entries', '*', 'updated_at', true, 'id', q=>q.gt('updated_at', since)),
+    sb.from('entries_deleted').select('id,deleted_at').gt('deleted_at', delSince).limit(5000),
+  ]);
+  if(delRes.error) throw delRes.error;
+  const byId = new Map(c.rows.map(r=>[r.id, r]));
+  let cursor = c.cursor, delCursor = c.delCursor || c.cursor;
+  changed.forEach(r=>{ byId.set(r.id, r); cursor = maxIso(cursor, r.updated_at); });
+  (delRes.data||[]).forEach(d=>{
+    const r = byId.get(d.id);
+    if(r && r.updated_at && Date.parse(r.updated_at) > Date.parse(d.deleted_at)) return;   // re-inserted after the delete
+    byId.delete(d.id); delCursor = maxIso(delCursor, d.deleted_at);
+  });
+  window._lastSync = {changed:changed.length, deleted:(delRes.data||[]).length};
+  return {rows:sortEntryRows([...byId.values()]), cursor, delCursor: maxIso(delCursor, cursor), at:c.at};
+}
 async function loadEntries(){
-  try{
-    await askAutoApprove();
-    const data = await fetchAll('entries', '*', 'submitted_at', false, 'id');
-    if(data && data.length) window._hasReceivedAt = ('received_at' in data[0]);
-    entries = (data||[]).map(r=>({
-      id:r.id, employeeId:r.employee_id||null, durationMin:r.duration_min||null, name: nameForEmployee(r.employee_id, r.name), office:r.office, type:r.type,
-      distanceKm:r.distance_km, date:r.date, status:r.status,
-      flags:r.flags||[], communityFlags:r.community_flags||[],
-      note:r.note||'', aiRead:r.ai_read||null,
-      photoUrl:r.photo_url||null, demo:r.demo||false,
-      exifDate:r.exif_date||null,
-      submittedAt:r.submitted_at, receivedAt:r.received_at||null,
-    }));
-  }catch(e){ markLoadError('entries', e); }   // keep whatever we had rather than wiping the board
+  try{ await askAutoApprove(); }catch(e){}
+  if(!_entryCache){ const c = await IDB.get(ENTRY_CACHE); if(c && Array.isArray(c.rows)) _entryCache = c; }
+  let next = null, failed = null;
+  const c = _entryCache;
+  if(c && c.cursor && c.at && Date.now()-c.at < ENTRY_CACHE_MAX_AGE){
+    try{ next = await loadEntriesDelta(c); }catch(e){ dbErr('entries delta (falling back to full load)', e); }
+  }
+  if(!next){
+    try{ next = await loadEntriesFull(); window._lastSync = {full:next.rows.length}; }catch(e){ failed = e; }
+  }
+  if(next){
+    _entryCache = next; setDbDown(false);
+    if(next.cursor) IDB.set(ENTRY_CACHE, next); else { IDB.set(ENTRY_CACHE, null); }
+  } else {
+    markLoadError('entries', failed); setDbDown(true, failed);
+  }
+  const rows = next ? next.rows : (c ? c.rows : null);
+  if(!rows) return;                 // nothing at all: keep whatever we had rather than wiping the board
+  if(rows.length) window._hasReceivedAt = ('received_at' in rows[0]);
+  entries = rows.map(rowToEntry);
 }
 /* set status on specific rows without touching any other column — a whole-row upsert from a stale copy would
    wipe out community reports that arrived after this admin loaded the page */
@@ -1471,6 +1579,25 @@ async function saveEntryStatus(ids, status){
     return true;
   }catch(e){ dbErr('saveEntryStatus', e); return false; }
 }
+async function saveEntryStatusAndFlags(id, status, flags){
+  try{
+    const {error} = await sb.from('entries').update({status, flags}).eq('id', id);
+    if(error){ dbErr('saveEntryStatusAndFlags', error); return false; }
+    return true;
+  }catch(e){ dbErr('saveEntryStatusAndFlags', e); return false; }
+}
+/* a database refusal in plain Thai — the guards raise readable messages (e.g. interval weekly limit) */
+function friendlyDbError(){
+  const m = String(window._lastDbError||'');
+  if(/สัปดาห์ละ \d+ ครั้ง/.test(m)) return (m.match(/[^:]*สัปดาห์ละ \d+ ครั้ง/)||[''])[0].trim();
+  if(/admin only|42501|permission denied|row-level security/i.test(m)) return 'ไม่มีสิทธิ์แก้ไขรายการนี้ (รายการอาจถูกแอดมินตรวจไปแล้ว — ลองรีเฟรชหน้า)';
+  if(/check constraint|23514/i.test(m)) return 'ข้อมูลไม่ผ่านเงื่อนไขของระบบ (เช่น ระยะทางหรือวันที่ไม่อยู่ในช่วงที่รับ)';
+  if(/duplicate key|23505/i.test(m)) return 'รายการนี้ถูกส่งไปแล้ว — ลองรีเฟรชหน้า';
+  if(/failed to fetch|network|load failed|timeout/i.test(m)) return 'เชื่อมต่ออินเทอร์เน็ตไม่ได้';
+  if(/restrict|quota|exceed|402/i.test(m)) return 'เซิร์ฟเวอร์ปิดปรับปรุงชั่วคราว';
+  return '';
+}
+function saveFailMsg(base){ const r = friendlyDbError(); return base + (r ? '\nสาเหตุ: ' + r : ''); }
 async function persist(){
   const dirty = [...(window._dirtyEntries||new Set())];
   window._dirtyEntries = new Set();
@@ -2695,6 +2822,7 @@ async function loadFeedPage(reset){
 
 async function submitPost(dataUrl){
   if(!currentUser) return false;
+  if(dbWriteBlocked()) return false;
   if(!confirm('รูปนี้จะแสดงในฟีดให้เพื่อนร่วมงานทุกคนเห็น ต้องการโพสต์ใช่ไหม?')) return false;
   const id = 'post_'+Date.now()+'_'+Math.random().toString(36).slice(2,8);
   const saved = await savePostPhoto(id, dataUrl);
@@ -4321,6 +4449,7 @@ async function intervalPickPhoto(inp){
   const im = document.getElementById('int-prev'); im.src = window._intPhoto; im.style.display = 'block';
 }
 async function submitInterval(){
+  if(dbWriteBlocked()) return;
   const btn = document.getElementById('int-send');
   const type = window._intType || 'ride';
   const date = document.getElementById('int-date').value;
@@ -4350,7 +4479,7 @@ async function submitInterval(){
     if(!ok){
       entries = entries.filter(x=>x.id!==entryId); if(window._dirtyEntries) window._dirtyEntries.delete(entryId);
       const m = (photoUrl||'').match(/\/evidence\/([^/?]+)$/); if(m) deleteStorageFile('evidence', `evidence/${m[1]}`);   // don't leave the upload orphaned
-      alert('บันทึกไม่สำเร็จ — ลองใหม่อีกครั้ง\n(ถ้ายังไม่ได้ แจ้งแอดมินพร้อมแคปหน้าจอนี้)'); return;
+      alert(saveFailMsg('บันทึกไม่สำเร็จ') + '\n(ถ้ายังไม่ได้ แจ้งแอดมินพร้อมแคปหน้าจอนี้)'); return;
     }
     closeDetail(); render();
     alert(`ส่งภารกิจ Interval แล้ว ✓\nแอดมินจะตรวจกราฟในรูป ถ้าผ่านได้ +${intervalKmOf(type)} กม. (35 EXP)\n(ภารกิจนี้ไม่อนุมัติอัตโนมัติ ต้องรอแอดมิน)`);
@@ -4366,6 +4495,7 @@ async function submitEntry(){
   finally{ window._submitting = false; }
 }
 async function _submitEntryInner(){
+  if(dbWriteBlocked()) return;
   if(!currentUser){
     alert('กรุณาเข้าสู่ระบบก่อนส่งผล'); goPage('me'); return;
   }
@@ -4468,7 +4598,7 @@ async function _submitEntryInner(){
   if(!savedOk){
     entries = entries.filter(x=>x.id!==entryId);
     if(window._dirtyEntries) window._dirtyEntries.delete(entryId);
-    alert('บันทึกผลไม่สำเร็จ — ลองส่งใหม่อีกครั้งครับ (รูปที่เลือกยังอยู่ ไม่ต้องอัปโหลดใหม่)');
+    alert(saveFailMsg('บันทึกผลไม่สำเร็จ — ลองส่งใหม่อีกครั้งครับ (รูปที่เลือกยังอยู่ ไม่ต้องอัปโหลดใหม่)'));
     return;
   }
 
@@ -8162,7 +8292,7 @@ async function adminEditDistance(id){
 /* One tap on "อนุมัติ" used to approve a flagged entry instantly — including when the flag said the OCR'd
    distance looked wrong. This surfaces the flag text and makes the admin actively confirm before it goes through. */
 function confirmApproveWithFlags(flags){
-  flags = (flags||[]).filter(f=>!/^แอดมินแก้ระยะ/.test(f));
+  flags = (flags||[]).filter(f=>!/^แอดมินแก้ระยะ|^ภารกิจ Interval \/ เซ็ต — /.test(f));
   if(!flags.length) return true;
   return confirm('รายการนี้มีข้อสังเกตที่ยังไม่ได้แก้ไข:\n\n' + flags.map(f=>'• '+f).join('\n') +
     '\n\nยืนยันอนุมัติทั้งที่มีข้อสังเกตนี้หรือไม่?\n(ถ้าตัวเลขในรูปดูไม่ตรง ให้กด "✎ แก้ระยะ" ก่อน)');
@@ -8172,10 +8302,17 @@ async function decide(id, status){
   const e = entries.find(x=>x.id===id);
   if(!e) return;
   if(status==='approved' && !confirmApproveWithFlags(shownFlags(e))) return;
-  const prev = e.status;
+  let reason = null;
+  if(status==='rejected'){
+    reason = prompt('เหตุผลที่ไม่ผ่าน (ไม่บังคับ) — เจ้าของรายการจะเห็นข้อความนี้\nเช่น "ไม่เห็นกราฟ interval" / "วันที่ในรูปไม่ตรง"', '');
+    if(reason === null) return;                       // cancelled
+    reason = reason.trim().slice(0, 150);
+  }
+  const prev = e.status, prevFlags = e.flags;
   e.status = status;
-  const ok = await saveEntryStatus([id], status);
-  if(!ok){ e.status = prev; alert('บันทึกผลตัดสินไม่สำเร็จ — ลองใหม่อีกครั้งครับ (ยังไม่มีการเปลี่ยนแปลง)'); render(); return; }
+  if(reason) e.flags = (e.flags||[]).filter(f=>!/^เหตุผลจากแอดมิน: /.test(f)).concat('เหตุผลจากแอดมิน: ' + reason);
+  const ok = reason ? await saveEntryStatusAndFlags(id, status, e.flags) : await saveEntryStatus([id], status);
+  if(!ok){ e.status = prev; e.flags = prevFlags; alert('บันทึกผลตัดสินไม่สำเร็จ — ลองใหม่อีกครั้งครับ (ยังไม่มีการเปลี่ยนแปลง)'); render(); return; }
   logDecision(e, status);          // audit trail only for changes the database actually accepted
   adminSelected.delete(id);
   render();
@@ -8367,6 +8504,14 @@ async function adminToggleDisabled(employeeId){
 function renderBanner(){
   const el = document.getElementById('global-banner');
   if(!el) return;
+  if(window._dbDown){
+    const k = window._dbDownKind, at = _entryCache && _entryCache.at;
+    const head = k==='offline' ? '📴 ไม่มีอินเทอร์เน็ต' : k==='quota' ? '🛠 ระบบปิดปรับปรุงชั่วคราว (โควตาเซิร์ฟเวอร์เต็ม)' : '🛠 ระบบฐานข้อมูลขัดข้องชั่วคราว';
+    const shown = (_entryCache && _entryCache.rows && _entryCache.rows.length) ? `กำลังแสดงข้อมูลที่บันทึกไว้ในเครื่อง${at ? ' (ล่าสุด ' + new Date(Math.max(at, Date.parse(_entryCache.cursor||0)||0)).toLocaleString('th-TH',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}) + ')' : ''}` : 'ยังไม่มีข้อมูลในเครื่อง';
+    el.style.display = 'flex'; el.className = 'global-banner';
+    el.innerHTML = `<div class="txt"><b>${head}</b> — ข้อมูลไม่หาย ${shown} · ระหว่างนี้ส่งผล/แก้ไขไม่ได้<br><button type="button" onclick="retryDb(this)" style="margin-top:6px; background:#fff; color:#5B2A86; border:none; border-radius:8px; padding:5px 12px; font:inherit; font-weight:700; cursor:pointer;">🔄 ลองเชื่อมต่อใหม่</button></div>`;
+    return;
+  }
   if(window._loadError){
     el.style.display = 'flex'; el.className = 'global-banner';
     el.innerHTML = `<div class="txt">⚠️ โหลดข้อมูลไม่ครบ (อินเทอร์เน็ตหรือเซิร์ฟเวอร์มีปัญหา) — ตัวเลขบนกระดานอาจไม่ถูกต้อง <a href="#" onclick="location.reload();return false;" style="color:inherit;text-decoration:underline;">กดโหลดใหม่</a><br><small style="opacity:.8;">${esc(window._lastDbError||'')}</small></div>`;
@@ -9009,6 +9154,7 @@ function render(){
   // starts). Before any season exists it falls back to lifetime EXP. Bars are split: purple = from riding, coral = from running.
   const BD = boardData();               // season board (Age Ranking below)
   { const dq = document.getElementById('dash-quest'); if(dq) dq.innerHTML = questCardHtml(); }
+  renderMyResults();
   const OB = lifetimeBoard();           // office board: lifetime EXP since the game started (season EXP is on the SS tab)
   const officeArr = OB.data.offices.slice().sort((a,b)=>b.total-a.total);
   const lbOffice = document.getElementById('lb-office');
@@ -9150,17 +9296,22 @@ function render(){
     const typeF = document.getElementById('admin-type').value;
     const queueList = pending.filter(e=>{
       if(statusF!=='all' && e.status!==statusF) return false;
-      if(typeF!=='all' && e.type!==typeF) return false;
+      if(typeF==='interval'){ if(!isInterval(e)) return false; }
+      else if(typeF==='normal'){ if(isInterval(e)) return false; }
+      else if(typeF!=='all' && e.type!==typeF) return false;
       if(q && !(e.name.toLowerCase().includes(q) || e.office.toLowerCase().includes(q))) return false;
       return true;
     }).sort((a,b)=>new Date(b.submittedAt)-new Date(a.submittedAt));
 
+    const nInt = pending.filter(isInterval).length;
+    const chip = (v, label, n)=>`<button type="button" class="type-btn${typeF===v?' active':''}" style="flex:1; padding:7px 4px; font-size:12px;" onclick="document.getElementById('admin-type').value='${v}'; adminFilterUpdate()">${label} <b>${n}</b></button>`;
+    const chips = pending.length ? `<div class="type-toggle" style="margin-bottom:10px;">${chip('all','ทั้งหมด',pending.length)}${chip('interval','🫀 Interval',nInt)}${chip('normal','ปกติ',pending.length-nInt)}</div>` : '';
     if(pending.length===0){
       queueEl.innerHTML = `<div class="empty">ไม่มีรายการรอตรวจสอบ 🎉</div>`;
     } else if(queueList.length===0){
-      queueEl.innerHTML = `<div class="empty">ไม่พบรายการตรงกับตัวกรอง</div>`;
+      queueEl.innerHTML = chips + `<div class="empty">ไม่พบรายการตรงกับตัวกรอง</div>`;
     } else {
-      queueEl.innerHTML = queueList.map(e=>`
+      queueEl.innerHTML = chips + queueList.map(e=> isInterval(e) ? intervalQueueItem(e) : `
         <div class="queue-item">
           <div class="queue-top">
             <label style="display:flex; gap:8px; align-items:flex-start; flex:1; cursor:pointer;">
@@ -9191,6 +9342,103 @@ function render(){
   hydratePhotos();
 }
 
+/* ===== "your results" — tells members what happened to the activities they sent =====
+   This phone remembers the status it last saw for each of the member's entries (localStorage). When an entry it saw
+   as pending/flagged is now approved or rejected — or a rejection was never acknowledged — a card lists it until the
+   member taps "รับทราบ". A first run on a new phone just records what is there (no flood of old results). */
+const SEEN_KEY = 'pea_seen_status_v1';
+function seenLoad(){ try{ return JSON.parse(localStorage.getItem(SEEN_KEY)||'null'); }catch(e){ return null; } }
+function seenSave(m){ try{ localStorage.setItem(SEEN_KEY, JSON.stringify(m)); }catch(e){} }
+function myAllEntries(){
+  if(!currentUser) return [];
+  const name = `${currentUser.firstName} ${currentUser.lastName}`.trim();
+  return entries.filter(e=>e.employeeId ? e.employeeId===currentUser.employeeId : e.name===name);
+}
+function myResultNews(){
+  if(!currentUser || window._dbDown) return {news:[], pending:0};
+  const mine = myAllEntries();
+  let store = seenLoad();
+  const uid = currentUser.employeeId || 'anon';
+  if(!store || typeof store!=='object') store = {};
+  if(!store[uid]){                                   // first time on this phone: remember silently
+    store[uid] = {}; mine.forEach(e=>{ store[uid][e.id] = e.status==='rejected' ? 'rejected!' : e.status; }); seenSave(store);
+    return {news:[], pending:mine.filter(e=>e.status==='pending'||e.status==='flagged').length};
+  }
+  const seen = store[uid], news = [];
+  let changed = false;
+  mine.forEach(e=>{
+    const was = seen[e.id];
+    if(e.status==='pending' || e.status==='flagged'){ if(was!==e.status){ seen[e.id] = e.status; changed = true; } return; }
+    if(e.status==='approved'){
+      if(was==='pending' || was==='flagged') news.push(e);
+      else if(was!=='approved'){ seen[e.id] = 'approved'; changed = true; }      // approved straight away when sent
+    }
+    if(e.status==='rejected' && was!=='rejected!') news.push(e);
+  });
+  if(changed) seenSave(store);
+  return {news: news.sort((a,b)=>String(b.date).localeCompare(String(a.date))), pending:mine.filter(e=>e.status==='pending'||e.status==='flagged').length};
+}
+function ackMyResults(){
+  const store = seenLoad() || {}, uid = currentUser && (currentUser.employeeId || 'anon'); if(!uid) return;
+  store[uid] = store[uid] || {};
+  myAllEntries().forEach(e=>{ store[uid][e.id] = e.status==='rejected' ? 'rejected!' : e.status; });
+  seenSave(store); renderMyResults();
+}
+function myResultsHtml(){
+  const {news, pending} = myResultNews();
+  if(!news.length) return '';
+  const reasonOf = e=>{ const f = (e.flags||[]).find(x=>/^เหตุผลจากแอดมิน: /.test(x)); return f ? f.replace(/^เหตุผลจากแอดมิน: /,'') : ''; };
+  const rows = news.slice(0,8).map(e=>{
+    const ok = e.status==='approved', r = ok ? '' : reasonOf(e);
+    return `<div class="lb-row" onclick="openDetail('${escAttr(e.id)}')" style="align-items:flex-start;">
+      <div style="font-size:20px; line-height:1.2;">${ok?'✅':'❌'}</div>
+      <div class="lb-info"><div class="lb-name">${isInterval(e)?'🫀 Interval':e.type==='ride'?'🚴 ปั่น':'🏃 วิ่ง'} ${esc(e.date)} · ${distLabel(e,1).replace('🫀 Interval ','')}</div>
+        <div class="lb-sub">${ok ? `ผ่านแล้ว +${expOfEntry(e).toFixed(0)} EXP` : 'ไม่ผ่าน' + (r ? ` — ${esc(r)}` : ' — แตะเพื่อดูรายละเอียด')}</div></div>
+    </div>`; }).join('');
+  return `<div class="card" style="border:2px solid #E8A81E;">
+    <h2 style="margin-bottom:6px;">📬 ผลการตรวจรายการของคุณ</h2>
+    ${rows}${news.length>8?`<div class="lb-sub" style="margin-top:4px;">และอีก ${news.length-8} รายการ</div>`:''}
+    ${pending ? `<div class="lb-sub" style="margin-top:6px;">⏳ ยังรอตรวจอีก ${pending} รายการ</div>` : ''}
+    <button class="submit-btn" style="margin-top:10px;" onclick="ackMyResults()">รับทราบ</button>
+  </div>`;
+}
+function renderMyResults(){
+  const html = myResultsHtml();
+  ['dash-results','me-results'].forEach(id=>{ const el = document.getElementById(id); if(el) el.innerHTML = html; });
+}
+
+/* admin queue card for an interval quest: big picture + what to check, no distance editing (fixed by the server) */
+function intervalQueueItem(e){
+  const reused = (e.flags||[]).some(f=>/รูปซ้ำ/.test(f));
+  const detail = (e.aiRead && e.aiRead.detail) || '';
+  const weekN = entries.filter(o=>isInterval(o) && o.status!=='rejected' && o.id!==e.id && questWeekKey(o.date)===questWeekKey(e.date)
+    && (e.employeeId ? o.employeeId===e.employeeId : o.name===e.name)).length;
+  return `
+    <div class="queue-item" style="border:2px solid #E8A81E;">
+      <div class="queue-top">
+        <label style="display:flex; gap:8px; align-items:flex-start; flex:1; cursor:pointer;">
+          <input type="checkbox" class="admin-check" value="${esc(e.id)}" ${adminSelected.has(e.id)?'checked':''} onchange="adminToggleSelect('${escAttr(e.id)}', this.checked)" style="margin-top:3px;">
+          <div><div class="queue-name">🫀 ${esc(e.name)} <span class="flag" style="background:#FFF1CC; color:#8A5600;">Interval ${e.type==='ride'?'🚴 ปั่น +'+INTERVAL_KM.ride:'🏃 วิ่ง +'+INTERVAL_KM.run} กม.</span></div>
+          <div class="queue-meta">${esc(e.office)} · วันที่ฝึก ${esc(e.date)}${weekN ? ` · สัปดาห์นี้มีอีก ${weekN} รายการ` : ''}</div></div>
+        </label>
+      </div>
+      ${detail ? `<div class="lb-sub" style="margin:6px 0;">📝 เซ็ตที่แจ้ง: <b>${esc(detail)}</b></div>` : ''}
+      ${reused ? `<div class="queue-flags"><span class="flag warn">⚠ อาจใช้รูปซ้ำกับ Interval ที่เคยส่ง</span></div>` : ''}
+      <div onclick="openDetail('${escAttr(e.id)}')" style="cursor:zoom-in;">${entryPhotoImg(e, "queue-img")}</div>
+      <div class="note-small" style="text-align:left; background:var(--panel-2); border-radius:10px; padding:8px 10px; margin:8px 0; line-height:1.6;">
+        <b>ตรวจก่อนอนุมัติ</b> (แตะรูปเพื่อดูเต็ม)<br>
+        ☐ เห็นกราฟหัวใจ / วัตต์ / ความเร็ว ขึ้น-ลงเป็นช่วง ๆ หรือหน้า Laps/Intervals<br>
+        ☐ วันที่ในรูปตรงกับวันที่ฝึก (${esc(e.date)})<br>
+        ☐ เป็นการฝึกของเจ้าของรายการเอง ไม่ใช่รูปจากเน็ต
+      </div>
+      <div class="queue-actions">
+        <button class="qbtn approve" onclick="decide('${escAttr(e.id)}','approved')">✓ ผ่าน</button>
+        <button class="qbtn reject" onclick="decide('${escAttr(e.id)}','rejected')">✕ ไม่ผ่าน</button>
+      </div>
+      <button class="qbtn reject" style="width:100%; margin-top:8px;" onclick="deleteEntry('${escAttr(e.id)}')">🗑️ ลบรายการนี้</button>
+    </div>`;
+}
+
 // load everything in parallel, but only render once ALL of it has arrived —
 // render() depends on entries/profiles/accounts/settings all being populated,
 // so firing it off whichever promise happens to resolve first (as before)
@@ -9209,7 +9457,7 @@ function syncCurrentUser(){
 /* other people's activity only shows up on reload — refresh quietly when the tab comes back to the foreground */
 let _lastLoad = Date.now();
 document.addEventListener('visibilitychange', async ()=>{
-  if(document.visibilityState!=='visible' || Date.now()-_lastLoad < 600000) return;
+  if(document.visibilityState!=='visible' || Date.now()-_lastLoad < (window._dbDown ? 60000 : 600000)) return;
   const busy = (window._dirtyEntries&&window._dirtyEntries.size) || (window._dirtyAccounts&&window._dirtyAccounts.size)
             || (window._dirtyProfiles&&window._dirtyProfiles.size) || window._submitting
             || document.querySelector('.modal-backdrop.open, #creator-overlay.open, #share-overlay.open')
@@ -9338,6 +9586,48 @@ function detailBack(){
   const prev = DNAV.stack.pop(); DNAV.cur = prev; DNAV.replay(prev);
 }
 DNAV.init();
+
+/* ---- "new version available" prompt ----
+   Asks GitHub Pages for this same page (cache:'no-cache' → normally a tiny 304 reply; nothing from Supabase), reads
+   its BUILD_STAMP and, when it is newer than the one running, shows a bar with an update button. Catches phones that
+   keep an old copy open for days (installed app / tab never closed). */
+const UPDATE_CHECK_EVERY = 15*60000;
+let _lastUpdateCheck = 0, _newBuild = null;
+async function checkNewVersion(force){
+  if(location.protocol!=='http:' && location.protocol!=='https:') return null;
+  if(!force && Date.now()-_lastUpdateCheck < UPDATE_CHECK_EVERY) return _newBuild;
+  _lastUpdateCheck = Date.now();
+  try{
+    const url = location.href.split('#')[0].split('?')[0];
+    const r = await fetch(url, {cache:'no-cache', credentials:'same-origin'});
+    if(!r.ok) return null;
+    const m = (await r.text()).match(/const BUILD_STAMP = '([0-9A-Za-z-]+)'/);
+    if(m && m[1] > BUILD_STAMP){ _newBuild = m[1]; showUpdateBar(); }
+    return _newBuild;
+  }catch(e){ return null; }
+}
+function showUpdateBar(){
+  if(!_newBuild) return;
+  let bar = document.getElementById('update-bar');
+  if(!bar){
+    bar = document.createElement('div'); bar.id = 'update-bar';
+    bar.style.cssText = 'position:fixed; left:50%; transform:translateX(-50%); bottom:calc(14px + env(safe-area-inset-bottom, 0px)); z-index:80; display:flex; align-items:center; gap:10px; background:linear-gradient(180deg,#7A3FB0,#5B2A86); color:#fff; border:2px solid #E8A81E; border-radius:14px; padding:10px 12px 10px 14px; box-shadow:0 6px 18px rgba(0,0,0,.35); font-size:13px; max-width:calc(100vw - 24px);';
+    document.body.appendChild(bar);
+  }
+  bar.innerHTML = `<span style="flex:1;">✨ มีเวอร์ชันใหม่ของแอป</span>
+    <button type="button" onclick="applyUpdate()" style="background:#E8A81E; color:#3A1E00; border:none; border-radius:9px; padding:7px 14px; font:inherit; font-weight:800; cursor:pointer; white-space:nowrap;">อัปเดตเลย</button>
+    <button type="button" aria-label="ภายหลัง" onclick="this.parentNode.remove()" style="background:none; border:none; color:#fff; font-size:17px; cursor:pointer; padding:0 2px;">✕</button>`;
+}
+function applyUpdate(){
+  const busy = (window._dirtyEntries&&window._dirtyEntries.size) || window._submitting
+            || (document.getElementById('me-submit-section') && document.getElementById('me-submit-section').style.display==='block')
+            || document.getElementById('int-send');
+  if(busy && !confirm('กำลังกรอก/ส่งข้อมูลอยู่ — อัปเดตตอนนี้ ข้อมูลที่ยังไม่ได้ส่งจะหาย\nอัปเดตเลยไหม?')) return;
+  location.reload();
+}
+setTimeout(()=>checkNewVersion(true), 8000);
+setInterval(()=>{ if(document.visibilityState==='visible') checkNewVersion(); }, UPDATE_CHECK_EVERY);
+document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState==='visible') checkNewVersion(); });
 </script>
 </body>
 </html>
