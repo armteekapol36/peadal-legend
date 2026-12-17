@@ -326,6 +326,8 @@
   .modal-backdrop{display:none; position:fixed; inset:0; background:rgba(0,0,0,.6); z-index:50; align-items:flex-end; justify-content:center;}
   .modal-backdrop.open{display:flex;}
   .modal-sheet{background:var(--panel); border:1px solid var(--line); border-radius:18px 18px 0 0; max-width:480px; width:100%; max-height:85vh; overflow-y:auto; padding:16px;}
+  .dnav-back{display:inline-flex; align-items:center; gap:4px; background:var(--panel-2); border:1px solid var(--line); color:var(--text); border-radius:999px; font:inherit; font-size:13px; font-weight:700; padding:5px 12px 5px 9px; margin:0 0 10px; cursor:pointer; max-width:75%; overflow:hidden; white-space:nowrap; text-overflow:ellipsis;}
+  .dnav-back:active{transform:translateY(1px);}
   .modal-close{float:right; background:none; border:none; color:var(--text-dim); font-size:20px; cursor:pointer; padding:0 4px;}
   .modal-title{font-weight:800; font-size:17px; margin-bottom:2px;}
   .modal-sub{font-size:12px; color:var(--text-dim); font-family:var(--mono); margin-bottom:12px;}
@@ -1067,7 +1069,7 @@
   </div>
 </div>
 
-<div class="modal-backdrop" id="detail-modal" onclick="if(event.target===this) closeDetail()">
+<div class="modal-backdrop" id="detail-modal" onclick="if(event.target===this) detailBack()">
   <div class="modal-sheet" id="detail-sheet"></div>
 </div>
 
@@ -1149,7 +1151,7 @@ document.addEventListener('DOMContentLoaded', ()=>{
 });
 
 // เวอร์ชันไฟล์นี้ — ขึ้น console ทุกครั้งที่เปิดหน้าเว็บ และโชว์เป็นตัวจางๆ มุมล่างของหน้าแอดมิน ใช้เช็คว่าเว็บที่เปิดอยู่จริงเป็นไฟล์ล่าสุดหรือไม่
-const BUILD_STAMP = '2026-12-16-08';
+const BUILD_STAMP = '2026-12-17-01';
 const MIN_ACTIVITY_DATE = '2026-10-01', MIN_ACTIVITY_TH = '1 ต.ค. 2569';
 /* activities are accepted up to 30 days back (club rule, 25 Nov) — and never before the game's start date above */
 const MAX_BACKDATE_DAYS = 30;
@@ -4346,9 +4348,16 @@ async function submitInterval(){
       aiRead:{kind:'interval', photo_hash:photoHash||undefined, detail}, flags, communityFlags:[], photoUrl,
       status:'pending', submittedAt:new Date().toISOString()});
     const ok = await persist();
-    if(!ok){ entries = entries.filter(x=>x.id!==entryId); if(window._dirtyEntries) window._dirtyEntries.delete(entryId); alert('บันทึกไม่สำเร็จ — ลองใหม่อีกครั้ง'); return; }
+    if(!ok){
+      entries = entries.filter(x=>x.id!==entryId); if(window._dirtyEntries) window._dirtyEntries.delete(entryId);
+      const m = (photoUrl||'').match(/\/evidence\/([^/?]+)$/); if(m) deleteStorageFile('evidence', `evidence/${m[1]}`);   // don't leave the upload orphaned
+      alert('บันทึกไม่สำเร็จ — ลองใหม่อีกครั้ง\n(ถ้ายังไม่ได้ แจ้งแอดมินพร้อมแคปหน้าจอนี้)'); return;
+    }
     closeDetail(); render();
     alert(`ส่งภารกิจ Interval แล้ว ✓\nแอดมินจะตรวจกราฟในรูป ถ้าผ่านได้ +${INTERVAL_EXP} EXP\n(ภารกิจนี้ไม่อนุมัติอัตโนมัติ ต้องรอแอดมิน)`);
+  } catch(err){
+    console.error('submitInterval', err);
+    alert('ส่งไม่สำเร็จ: ' + ((err && err.message) || err) + '\nลองใหม่อีกครั้ง หรือแจ้งแอดมินพร้อมแคปหน้าจอนี้');
   } finally { if(btn){ btn.disabled = false; btn.textContent = 'ส่งให้แอดมินตรวจ'; } }
 }
 async function submitEntry(){
@@ -8013,6 +8022,7 @@ function openDetail(id){
 
 function closeDetail(){
   document.getElementById('detail-modal').classList.remove('open');
+  if(typeof DNAV!=='undefined') DNAV.reset();
 }
 
 async function reportEntry(id){
@@ -8112,7 +8122,7 @@ async function deleteEntry(id){
   entries = entries.filter(x=>x.id!==id);
   adminSelected.delete(id);
   if(adminMode) logDecision(e, 'deleted');   // the audit log is admin-only (the database refuses other writes)
-  closeDetail();
+  detailBack();
   render();
 }
 
@@ -9215,6 +9225,112 @@ loadAccounts().then(()=> Promise.all([loadEntries(), loadProfiles(), loadSetting
     console.error('initial load failed', err);
     loadCurrentUser(); render();   // still show whatever partial data came back rather than a blank screen
   });
+
+/* ---- detail modal navigation: back one step instead of closing everything ----
+   Every view shown in #detail-sheet is opened through one of the wrapped openers below.
+   Opening a different view while the modal is open stacks the current one; the back pill,
+   tapping outside and the phone/browser back button go one step back; ✕ closes everything. */
+const DNAV = {
+  stack:[], cur:null, hist:0, ignorePop:0, replaying:false,
+  modal(){ return document.getElementById('detail-modal'); },
+  isOpen(){ const m=this.modal(); return !!(m && m.classList.contains('open')); },
+  sheet(){ return document.getElementById('detail-sheet'); },
+  snapshot(){
+    if(!this.cur) return null;
+    const c = Object.assign({}, this.cur);
+    const sh = this.sheet(); c.scroll = sh ? sh.scrollTop : 0;
+    if(c.fn==='openAthlete' && typeof athleteState!=='undefined' && athleteState && athleteState.context==='modal')
+      c.ath = {type:athleteState.type, period:athleteState.period};
+    return c;
+  },
+  pushHist(){ try{ history.pushState({dnav:Date.now()}, ''); this.hist++; }catch(e){} },
+  unwind(n){ n = Math.min(n, this.hist); if(n>0){ this.hist -= n; this.ignorePop++; try{ history.go(-n); }catch(e){ this.ignorePop--; } } },
+  reset(){ this.stack = []; this.cur = null; this.unwind(this.hist); this.paintBack(); },
+  label(c){
+    if(!c) return '';
+    if(c.fn==='openAthlete') return String(c.args[0]||'');
+    if(c.fn==='openOfficeDetail') return String(c.args[0]||'');
+    if(c.fn==='openWinners') return 'ผลซีซัน';
+    if(c.fn==='editAthlete') return 'แก้ไขโปรไฟล์';
+    if(c.fn==='openDetail'){ const e = (typeof entries!=='undefined') && entries.find(x=>x.id===c.args[0]); return e ? e.name : 'กิจกรรม'; }
+    return '';
+  },
+  paintBack(){
+    const sh = this.sheet(); if(!sh) return;
+    const old = sh.querySelector(':scope > .dnav-back');
+    const prev = this.stack[this.stack.length-1];
+    if(!prev || !this.isOpen()){ if(old) old.remove(); return; }
+    const txt = '‹ ย้อนกลับ' + (this.label(prev) ? ' · ' + this.label(prev) : '');
+    if(old && old.textContent===txt && old===sh.firstElementChild) return;
+    if(old) old.remove();
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'dnav-back'; b.textContent = txt;
+    b.onclick = ()=>detailBack();
+    sh.insertBefore(b, sh.firstChild);
+  },
+  replay(c){
+    this.replaying = true;
+    try{
+      const r = window[c.fn].apply(null, c.args);
+      const after = ()=>{
+        if(c.ath && typeof athleteState!=='undefined' && athleteState && athleteState.name===c.args[0]){
+          athleteState.type = c.ath.type; athleteState.period = c.ath.period; rerenderAthleteView();
+        }
+        const sh = this.sheet(); if(sh) sh.scrollTop = c.scroll||0;
+        this.paintBack();
+      };
+      if(r && typeof r.then==='function') r.then(after, after); else after();
+    } finally { this.replaying = false; }
+  },
+  wrap(fnName, keyOf){
+    const orig = window[fnName]; if(typeof orig!=='function') return;
+    const self = this;
+    window[fnName] = function(...args){
+      const key = keyOf(...args);
+      if(!self.replaying){
+        if(!self.isOpen()){ self.stack = []; self.unwind(self.hist); self.pushHist(); }
+        else if(self.cur && self.cur.key!==key){
+          const at = self.stack.findIndex(x=>x.key===key);
+          if(at>=0){                        // going to a view already in the trail (e.g. ✕ in edit profile → profile): rewind to it
+            const n = self.stack.length - at;
+            self.stack = self.stack.slice(0, at); self.unwind(n);
+          } else { self.stack.push(self.snapshot()); self.pushHist(); }
+        }
+      }
+      const isNew = !self.replaying && (!self.cur || self.cur.key!==key);
+      self.cur = {key, fn:fnName, args};
+      const r = orig.apply(this, args);
+      if(isNew){ const sh = self.sheet(); if(sh) sh.scrollTop = 0; if(r && typeof r.then==='function') r.then(()=>{ if(sh) sh.scrollTop = 0; }, ()=>{}); }
+      if(r && typeof r.then==='function') r.then(()=>self.paintBack(), ()=>{}); else self.paintBack();
+      return r;
+    };
+  },
+  init(){
+    this.wrap('openDetail',       id=>'entry:'+id);
+    this.wrap('openAthlete',      n=>'athlete:'+n);
+    this.wrap('openOfficeDetail', (o,sc)=>'office:'+o+'|'+(sc||''));
+    this.wrap('openWinners',      ()=>'winners');
+    this.wrap('editAthlete',      n=>'edit:'+n);
+    this.wrap('openIntervalForm', ()=>'interval');
+    const sh = this.sheet();
+    if(sh && window.MutationObserver) new MutationObserver(()=>{ if(!sh.querySelector(':scope > .dnav-back') && this.stack.length) this.paintBack(); }).observe(sh, {childList:true});
+    window.addEventListener('popstate', ()=>{
+      if(this.ignorePop>0){ this.ignorePop--; return; }
+      if(this.hist>0) this.hist--;
+      if(!this.isOpen()) return;
+      const prev = this.stack.pop();
+      if(prev){ this.cur = prev; this.replay(prev); }
+      else { this.cur = null; this.modal().classList.remove('open'); this.paintBack(); }
+    });
+  }
+};
+function detailBack(){
+  if(!DNAV.isOpen()) return;
+  if(DNAV.stack.length===0){ closeDetail(); return; }
+  if(DNAV.hist>0){ try{ history.back(); return; }catch(e){} }
+  const prev = DNAV.stack.pop(); DNAV.cur = prev; DNAV.replay(prev);
+}
+DNAV.init();
 </script>
 </body>
 </html>
