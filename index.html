@@ -1155,7 +1155,7 @@ document.addEventListener('DOMContentLoaded', ()=>{
 });
 
 // เวอร์ชันไฟล์นี้ — ขึ้น console ทุกครั้งที่เปิดหน้าเว็บ และโชว์เป็นตัวจางๆ มุมล่างของหน้าแอดมิน ใช้เช็คว่าเว็บที่เปิดอยู่จริงเป็นไฟล์ล่าสุดหรือไม่
-const BUILD_STAMP = '2026-12-17-03';
+const BUILD_STAMP = '2026-12-18-03';
 const MIN_ACTIVITY_DATE = '2026-10-01', MIN_ACTIVITY_TH = '1 ต.ค. 2569';
 /* activities are accepted up to 30 days back (club rule, 25 Nov) — and never before the game's start date above */
 const MAX_BACKDATE_DAYS = 30;
@@ -3785,6 +3785,7 @@ function ocrDistanceCandidates(text){
     if(!hasUnit && /^\s*\.?\s*(w\b|watt|วัตต์|kcal|แคล|กิโลแคล|kilocal|cal\b|ม\.|m\b|°|bpm|rpm|%|วิ|นาที|ชม|km\s*\/|กม\s*\/)/i.test(after)) continue;
     if(/\d:$/.test(before) || /^:\d/.test(after)) continue;                            // part of a clock / duration
     let score = 0;
+    if(/(?:speed|ความเร็ว|ความเรว|pace|เพซ)[^\d]{0,14}$/i.test(before)) score -= 7;      // "Avg speed 4.44 km(/h lost)" — a speed, not the distance
     if(hasUnit) score += 5;
     if(/[.,]\d{2}$/.test(raw)) score += 2;                                             // distances show 2 decimals: 100.06
     else if(/[.,]\d$/.test(raw)) score += 1;
@@ -3832,6 +3833,10 @@ function ocrSpeedList(t){
   for(const m of t.matchAll(new RegExp('(?<![\\d.,:])(\\d{1,2})[ \\t]+(\\d)(?![\\d.,])\\s*'+OCR_SPEED_UNIT,'gi'))) speeds.push(parseFloat(m[1]+'.'+m[2]));
   // an undotted 3-digit run right before the unit ("321") is almost certainly a dropped decimal point ("32.1")
   for(const m of t.matchAll(new RegExp('(?<!\\d)(\\d)(\\d{2})(?!\\d)\\s*'+OCR_SPEED_UNIT,'gi'))) speeds.push(parseFloat(m[1]+m[2][0]+'.'+m[2][1]));
+  // labelled speed whose unit OCR lost or garbled: "Avg speed 4.44 km" / "ความเร็วเฉลี่ย 27.3"
+  for(const m of t.matchAll(/(?:avg\.?\s*speed|average\s*speed|speed|ความเร็วเฉลี่ย|ความเร็ว)[^\d]{0,14}(?<![\d.,])(\d{1,2}[.,]\d{1,2})(?![\d:])/gi)){
+    const v = parseFloat(m[1].replace(',','.')); if(v>0 && v<100 && !speeds.includes(v)) speeds.push(v);
+  }
   // value row above a label row: "27.3 … ความเร็วเฉลี่ย(km/h)"
   for(const g of ocrGridCells(t)) if(g.kind==='speed' && g.num>0 && g.num<100 && !speeds.includes(g.num)) speeds.push(g.num);
   return speeds;
@@ -3886,8 +3891,13 @@ function ocrFixOneDigit(value, expected){
   }
   return hits.size===1 ? [...hits][0] : null;
 }
-function ocrExtractDistance(text){
+function ocrExtractDistance(text, headline){
   const cands = ocrDistanceCandidates(text).list;
+  if(headline){
+    const hit = cands.filter(c=>c.value===headline.value || Math.abs(c.num-headline.num)<0.001);
+    if(hit.length) hit.forEach(c=>{ c.score += 8; c.noUnit = c.bare; c.bare = false; c.headline = true; });
+    else cands.push({value:headline.value, num:headline.num, score:8 + (/[.,]\d{2}$/.test(headline.value)?2:0), idx:-1, bare:false, noUnit:true, headline:true, risky:false, riskyWord:null});
+  }
   const expected = ocrExpectedDistances(text);
   const tn = ocrNorm(text);
   cands.forEach(c=>{
@@ -3939,12 +3949,12 @@ function ocrExtractDistance(text){
   }
   // A single day's distance this large is exceptionally rare — real case: a 3-column stat row got merged by OCR and
   // "54.40" came out as "564.40". Flag anything this large that isn't independently confirmed.
-  if(!best.consistent){
+  if(!best.consistent && !best.headline){
     const fixed = ocrFixOneDigit(best.value, expected);
     if(fixed) return {value:fixed, risky:false, riskyWord:null, implausible:false, candidates:list.length, unitUnconfirmed:false, recovered:true};
   }
   const implausible = best.num>300 && !best.consistent && !best.risky;
-  return {value:best.value, risky:best.risky, riskyWord:best.riskyWord, implausible, candidates:list.length, unitUnconfirmed};
+  return {value:best.value, risky:best.risky, riskyWord:best.riskyWord, implausible, candidates:list.length, unitUnconfirmed: unitUnconfirmed || !!(best.headline && best.noUnit && !best.consistent), headline:!!best.headline};
 }
 
 /* rides show a duration and an average speed — distance ≈ hours × km/h. Independent check on the OCR'd distance. */
@@ -4037,65 +4047,71 @@ function ocrExtractDate(text, refMs){
     if(new RegExp('วันนี'+clock,'i').test(nt) || new RegExp('\\btoday'+clock,'i').test(nt))
       return localDateKey(ref);
   }
+  /* Everything below collects EVERY date the text could contain instead of returning the first one: the picture is OCR'd
+     more than once (whole page + top slice + retry) and one pass can mangle the header — real case: Garmin
+     "17 ธ.ค. @ 17:38", one pass gave "5 ธ.ค." and that came first, so a 17 Dec ride was dated 5 Dec. Then:
+       a date equal to the screenshot's own date wins (the usual case: you screenshot the ride you just did);
+       else a date anchored to the activity header ("<day> <month> @ hh:mm") wins;
+       else the latest one not after the screenshot. */
+  const limit = localDateKey(ref);
+  const cands = [];
+  const add = (iso, w)=>{ if(iso && iso <= limit) cands.push({iso, w}); };
+  const anchoredAfter = idx => /^\s*\.?\s*(?:,\s*)?@\s?\d{1,2}\s?[:.]\s?\d{2}/.test(t.slice(idx, idx+14));
   // 1) ISO (2-digit month/day, zero-padded — "2026-09-23")
-  if((m = t.match(/\b(20\d{2})-(\d{2})-(\d{2})\b/))){ const r = ocrIso(+m[1],+m[2],+m[3]); if(r) return r; }
-  // 1b) year-first, month/day NOT zero-padded, slash or dash separated — "2026/9/23" (seen on some cycling-computer
-  //      apps' Thai-locale display). A 4-digit leading number makes this unambiguous vs. the day-first case below.
-  if((m = t.match(/\b(20\d{2})[\/\-|](\d{1,2})[\/\-|](\d{1,2})\b/))){ const r = ocrIso(+m[1],+m[2],+m[3]); if(r) return r; }
+  for(const m of t.matchAll(/\b(20\d{2})-(\d{2})-(\d{2})\b/g)) add(ocrIso(+m[1],+m[2],+m[3]), 1);
+  // 1b) year-first, month/day NOT zero-padded — "2026/9/23" (some cycling-computer apps, Thai locale)
+  for(const m of t.matchAll(/\b(20\d{2})[\/\-|](\d{1,2})[\/\-|](\d{1,2})\b/g)) add(ocrIso(+m[1],+m[2],+m[3]), 1);
   // 2) d/m/y (day first, Thai convention), Buddhist or Christian year
-  if((m = t.match(/\b(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4}|\d{2})\b/))){
-    const r = fixYear(m[3], +m[2], +m[1]); if(r) return r;
-  }
+  for(const m of t.matchAll(/\b(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4}|\d{2})\b/g)) add(fixYear(m[3], +m[2], +m[1]), 1);
   // 3) Thai full month names ("23 กันยายน 2569"), year optional
   for(const [mo,name] of OCR_TH_MONTHS_FULL){
-    const re = new RegExp('(?<![\\d.])(\\d{1,2})\\s*'+name+'\\.?(?:\\s*(\\d{4}|\\d{2})(?![\\d:.,/]))?');
-    if((m = t.match(re))){ const r = fixYear(m[2]||null, mo, +m[1]); if(r) return r; }
+    const re = new RegExp('(?<![\\d.])(\\d{1,2})\\s*'+name+'\\.?(?:\\s*(\\d{4}|\\d{2})(?![\\d:.,/]))?', 'g');
+    for(const m of t.matchAll(re)) add(fixYear(m[2]||null, mo, +m[1]), anchoredAfter(m.index+m[0].length) ? 3 : 1);
   }
-  // 3b) Thai abbreviated month names, year optional
+  // 3b) Thai abbreviated month names ("17 ธ.ค."), year optional
   for(const [mo,pat] of OCR_TH_MONTHS){
-    const re = new RegExp('(?<![\\d.])(\\d{1,2})\\s*'+pat+'\\.?(?:\\s*(\\d{4}|\\d{2})(?![\\d:.,/]))?');
-    if((m = t.match(re))){ const r = fixYear(m[2]||null, mo, +m[1]); if(r) return r; }
+    const re = new RegExp('(?<![\\d.])(\\d{1,2})\\s*'+pat+'\\.?(?:\\s*(\\d{4}|\\d{2})(?![\\d:.,/]))?', 'g');
+    for(const m of t.matchAll(re)) add(fixYear(m[2]||null, mo, +m[1]), anchoredAfter(m.index+m[0].length) ? 3 : 1);
   }
   // 4) English months: "Sep 20, 2026" / "20 Sep 2026" / "Sep 20"
   const en = OCR_EN_MONTHS.join('|');
-  if((m = t.match(new RegExp('\\b('+en+')[a-z]*\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s*(\\d{4}))?\\b','i')))){
-    const r = fixYear(m[3]||null, OCR_EN_MONTHS.indexOf(m[1].toLowerCase())+1, +m[2]); if(r) return r;
-  }
-  if((m = t.match(new RegExp('\\b(\\d{1,2})\\s+('+en+')[a-z]*\\.?(?:,?\\s*(\\d{4}))?\\b','i')))){
-    const r = fixYear(m[3]||null, OCR_EN_MONTHS.indexOf(m[2].toLowerCase())+1, +m[1]); if(r) return r;
-  }
+  for(const m of t.matchAll(new RegExp('\\b('+en+')[a-z]*\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s*(\\d{4}))?\\b','gi')))
+    add(fixYear(m[3]||null, OCR_EN_MONTHS.indexOf(m[1].toLowerCase())+1, +m[2]), anchoredAfter(m.index+m[0].length) ? 3 : 1);
+  for(const m of t.matchAll(new RegExp('\\b(\\d{1,2})\\s+('+en+')[a-z]*\\.?(?:,?\\s*(\\d{4}))?\\b','gi')))
+    add(fixYear(m[3]||null, OCR_EN_MONTHS.indexOf(m[2].toLowerCase())+1, +m[1]), anchoredAfter(m.index+m[0].length) ? 3 : 1);
   // 5) relative words (Strava shows "เมื่อวานที่ 05:23" / "Yesterday at 5:23")
   const ntone = t.replace(/[\u0E48-\u0E4B]/g,'');
-  if(/เมือวาน|yesterday/i.test(ntone)) return localDateKey(new Date(ref.getFullYear(), ref.getMonth(), ref.getDate()-1));
-  if(/วันนี|today/i.test(ntone))    return localDateKey(ref);
-  // 6) last resort — Garmin Connect style header "10 ต.ค. @ 07:13" whose month letters were mangled by OCR
-  //    ("10 9.0, @ 07:13", "10 ตค @ ..."). The day number and the "@ hh:mm" anchor usually survive even when the
-  //    Thai month abbreviation does not. Month is then inferred as the most recent day-of-month match on/before the
-  //    screenshot date (this month or last, never in the future) — a screenshot of an activity is never from later
-  //    than the moment it was taken, and the date-evidence rule still demands it equals today, so nothing is loosened.
-  //    The month letters can also break into several tokens or digits ("1 พ . ข . @ 06:31", "1 W.2. @ 06:31") — real
-  //    case: the stray "2" (a misread ย) was taken as the day and a 1 Nov ride was dated 2 Nov. So look at every number
-  //    in the stretch before "@": a number followed by letters (the month) wins over one followed only by a dot, the
-  //    one nearest the "@" wins among those, and the day can never be after the screenshot was taken.
+  if(/เมือวาน|yesterday/i.test(ntone)) add(localDateKey(new Date(ref.getFullYear(), ref.getMonth(), ref.getDate()-1)), 0.6);   // loose words: fallback only
+  if(/วันนี|today/i.test(ntone))    add(localDateKey(ref), 0.5);
+  // 6) Garmin Connect style header "10 ต.ค. @ 07:13" whose month letters OCR mangled ("10 9.0, @ 07:13", "1 W.2. @ 06:31").
+  //    The day number and the "@ hh:mm" anchor usually survive. Month = the most recent day-of-month match on/before the
+  //    screenshot date. A number followed by letters (the month) wins over one followed only by a dot; nearest "@" first;
+  //    a stray "2" (misread ย) must not become the day. Only used when nothing better was found (weight 0.5).
   {
-    const limit = localDateKey(ref);
     const at = /@\s?\d{1,2}\s?[:.]\s?\d{2}/g; let mm;
     while((mm = at.exec(t))){
       const win = t.slice(Math.max(0, mm.index-18), mm.index);
       const nums = [...win.matchAll(/(?<![\d:.,\/])(\d{1,2})(?![\d:,\/])/g)].map(n=>{ const after = win.slice(n.index+n[1].length);
         return {d:+n[1], letter:/^\s?[^\s\d.,:@]/.test(after), dotted:/^\./.test(after)}; });
-      const ordered = nums.filter(n=>n.letter).reverse().concat(nums.filter(n=>!n.letter));   // nearest day+month to the "@" first (a ride title can end in a number too)
+      const ordered = nums.filter(n=>n.letter).reverse().concat(nums.filter(n=>!n.letter));
+      let got = null;
       for(const {d, dotted} of ordered){
         if(!(d>=1 && d<=31)) continue;
-        for(let back=0; back<=(dotted?0:1); back++){   // "2." is more likely a misread month letter than a day: this month only
+        for(let back=0; back<=(dotted?0:1) && !got; back++){
           const mi = ref.getMonth()-back, y = ref.getFullYear() + (mi<0 ? -1 : 0), mo = ((mi%12)+12)%12 + 1;
           const iso = ocrIso(y, mo, d);
-          if(iso && iso <= limit) return iso;
+          if(iso && iso <= limit) got = iso;
         }
+        if(got) break;
       }
+      if(got) add(got, 0.5);
     }
   }
-  return null;
+  if(!cands.length) return null;
+  if(cands.some(c=>c.iso===limit && c.w>=1)) return limit;
+  const strong = cands.filter(c=>c.w>=3);
+  const pool = strong.length ? strong : (cands.some(c=>c.w>=1) ? cands.filter(c=>c.w>=1) : cands);
+  return pool.map(c=>c.iso).sort().pop();
 }
 
 /* NOTE: ocrCropTop() lives directly in peadal-legend.html (just before ocrPreprocess), not here — it's DOM-only
@@ -4186,8 +4202,40 @@ function ocrRecognize(kind, url, psm){
   return p;
 }
 
-function ocrAnalyze(rawText, refMs){
-  const distResult = ocrExtractDistance(rawText);
+/* The distance is the BIGGEST number on almost every workout screen (Mi Fitness 3.97, Strava, Garmin, Apple…), while
+   avg speed / calories / heart rate sit in small text. Tesseract reports each word's box, so the tallest decimal number
+   — clearly taller than the page's ordinary text — is a strong hint. It only adds score; a duration × speed / pace
+   cross-check still outranks it. */
+function ocrWordsOf(data){
+  if(!data) return [];
+  if(Array.isArray(data.words) && data.words.length) return data.words;
+  const out = [];
+  (data.blocks||[]).forEach(b=>(b.paragraphs||[]).forEach(p=>(p.lines||[]).forEach(l=>(l.words||[]).forEach(w=>out.push(w)))));
+  return out;
+}
+function ocrHeadline(...datas){
+  const words = [].concat(...datas.map(ocrWordsOf)).filter(w=>w && w.bbox && w.text);
+  const hs = words.map(w=>w.bbox.y1-w.bbox.y0).filter(h=>h>0).sort((a,b)=>a-b);
+  if(hs.length < 4) return null;
+  const median = hs[Math.floor(hs.length/2)];
+  let best = null;
+  for(const w of words){
+    const tx = ocrFixDigitLookalikes(String(w.text).trim()).replace(/[^\d.,]/g,'');
+    if(!/^\d{1,3}[.,]\d{1,2}$/.test(tx)) continue;
+    if(/[:\/]/.test(w.text)) continue;
+    const h = w.bbox.y1-w.bbox.y0, v = parseFloat(tx.replace(',','.'));
+    if(!(v>0 && v<=1000)) continue;
+    if(!best || h>best.h) best = {value:tx.replace(',','.'), num:v, h};
+  }
+  if(!best || best.h < median*1.5) return null;
+  // must be clearly the tallest decimal: another decimal of ~the same height makes it ambiguous
+  const rivals = words.filter(w=>{ const tx = ocrFixDigitLookalikes(String(w.text).trim()).replace(/[^\d.,]/g,'');
+    return /^\d{1,3}[.,]\d{1,2}$/.test(tx) && tx.replace(',','.')!==best.value && (w.bbox.y1-w.bbox.y0) > best.h*0.85; });
+  if(rivals.length) return null;
+  return {value:best.value, num:best.num, ratio:best.h/median};
+}
+function ocrAnalyze(rawText, refMs, headline){
+  const distResult = ocrExtractDistance(rawText, headline);
 
   let actDate = ocrExtractDate(rawText, refMs);
   // an activity can't be in the future — a "date" past tomorrow is a misread (e.g. "2026-10-10" read as "2026-12-18")
@@ -4282,7 +4330,8 @@ async function runAiRead(dataUrl, refMs){
     ]);
     let data = main.data;
     let rawText = (data.text||'') + (top && top.data && top.data.text ? '\n'+top.data.text : '');
-    let R = ocrAnalyze(rawText, refMs);
+    const head1 = ocrHeadline(main && main.data, top && top.data);
+    let R = ocrAnalyze(rawText, refMs, head1);
     // Weak read (no distance / bare integer / unconfirmed / no date)? Re-read both images in single-block mode (PSM 6).
     // Each mode fails on different screenshots: PSM 11 reads dark Garmin headlines (69.09) that PSM 6 shatters into
     // "69 ๑ 0 9", while PSM 6 kept some light-theme headers/share cards that PSM 11 loses. Keep whichever read is
@@ -4294,7 +4343,7 @@ async function runAiRead(dataUrl, refMs){
       ]);
       if(m6 && m6.data){
         const raw6 = (m6.data.text||'') + (t6 && t6.data && t6.data.text ? '\n'+t6.data.text : '');
-        const R6 = ocrAnalyze(raw6, refMs);
+        const R6 = ocrAnalyze(raw6, refMs, ocrHeadline(m6.data, t6 && t6.data) || head1);
         if(ocrReadScore(R6) > ocrReadScore(R)){
           const keepDate = R.actDate;
           R = R6; data = m6.data; rawText = raw6 + '\n' + rawText;
@@ -4304,6 +4353,10 @@ async function runAiRead(dataUrl, refMs){
         }
       }
     }
+    // the date is decided over the text of EVERY pass together (one pass can mangle the header "17 ธ.ค." into "5 ธ.ค.")
+    { let d = ocrExtractDate(rawText, refMs);
+      if(d){ const t1=new Date(); t1.setDate(t1.getDate()+1); if(d > localDateKey(t1) || (refMs && d > localDateKey(new Date(refMs)))) d = null; }
+      if(d) R.actDate = d; }
     window.__lastRawText = rawText;   // debug hook
     const {distResult, duration, crossCheck} = R;
     const actDate = R.actDate;
@@ -4356,14 +4409,27 @@ function renderAiResult(parsed){
   const cls = parsed.confidence==='high' ? 'ok' : (parsed.confidence==='low' ? 'warn' : 'neutral');
   const warnHtml = parsed.note ? `<br><span style="color:var(--coral);opacity:.9;">⚠️ ${esc(parsed.note)}</span>` : '';
   aiDiv.innerHTML = `
-    <div class="exif-badge ${cls}">
+    <div class="exif-badge ${cls}"><div>
       🔍 OCR อ่านได้: <b>${distTxt}</b> · วันที่: <b>${dateTxt}</b> · ความมั่นใจ: ${parsed.confidence||'-'}${warnHtml}
-      ${parsed.distance_km!=null ? `<br><span style="opacity:.85;">✓ กรอกระยะทางในฟอร์มด้านล่างให้อัตโนมัติแล้ว</span>` : ''}
-      ${(parsed.crossCheckFailed || parsed.risky) ? `<br><span style="opacity:.9;">ถ้าตัวเลขไม่ตรงกับรูป: ลองอัปโหลดรูปใหม่ (แคปเฉพาะหน้าสรุปให้เห็นตัวเลขชัด) หรือกดส่งได้เลย แอดมินจะตรวจและแก้ระยะให้ตามรูป</span>` : ''}
-    </div>`;
+      ${parsed.distance_km!=null ? (parsed.crossCheckPassed ? `<br><span style="opacity:.85;">✓ กรอกระยะทางด้านล่างให้แล้ว (ยืนยันกับเวลา × ความเร็วในรูปแล้ว)</span>` : `<br><span style="opacity:.85;">✓ กรอกระยะทางด้านล่างให้แล้ว — <b>ถ้าไม่ตรงกับรูป แก้ตัวเลขได้เลย</b> (รายการที่แก้จะรอแอดมินตรวจกับรูป)</span>`) : ''}
+    </div></div>`;
   applyAiRead();
 }
 
+/* typed distance vs what OCR read: any difference sends the entry to an admin */
+function distFieldValue(){ const v = parseFloat(String(document.getElementById('s-dist').value||'').replace(',','.')); return isFinite(v) ? Math.round(v*100)/100 : null; }
+function distWasEdited(){
+  if(!pendingAiRead || pendingAiRead.distance_km==null || pendingAiRead.crossCheckPassed) return false;
+  const v = distFieldValue();
+  return v==null || Math.abs(v - pendingAiRead.distance_km) >= 0.005;
+}
+function renderDistEdited(){
+  const box = document.getElementById('dist-mismatch'); if(!box || !pendingAiRead || pendingAiRead.distance_km==null) return;
+  if(!distWasEdited()){ box.innerHTML = ''; return; }
+  const v = distFieldValue();
+  box.innerHTML = `<div class="exif-badge warn" style="margin:-4px 0 12px;"><div>✍️ แก้จาก ${pendingAiRead.distance_km} เป็น <b>${v!=null ? v+' กม.' : '—'}</b> — รายการนี้จะ<b>รอแอดมินตรวจกับรูป</b>ก่อนนับสถิติ
+    <button type="button" onclick="document.getElementById('s-dist').value=pendingAiRead.distance_km; renderDistEdited();" style="margin-left:6px; background:none; border:1px solid currentColor; color:inherit; border-radius:7px; padding:1px 8px; font:inherit; font-size:11px; cursor:pointer;">↩ ใช้ค่าที่ OCR อ่าน</button></div></div>`;
+}
 /* When OCR can't produce a number the member used to be stuck (submit refused) and kept re-uploading. Now they can
    type the distance from their photo; the entry is always held for an admin, who checks it against the same photo. */
 function enableManualDistance(why){
@@ -4379,8 +4445,11 @@ function applyAiRead(){
   if(pendingAiRead.distance_km!=null){
     window._manualDistWhy = null;
     distField.value = pendingAiRead.distance_km;
-    distField.disabled = true; distField.readOnly = true;
-    document.getElementById('dist-mismatch').innerHTML = '';
+    const locked = !!pendingAiRead.crossCheckPassed;              // confirmed by time × speed / pace in the same photo
+    distField.disabled = locked; distField.readOnly = locked;      // otherwise the member may correct a misread before sending
+    distField.oninput = renderDistEdited;
+    document.getElementById('dist-mismatch').innerHTML = locked
+      ? `<div class="exif-badge ok" style="margin:-4px 0 12px;"><div>🔒 ระยะทางยืนยันด้วยเวลา × ความเร็ว/เพซในรูปแล้ว — ใช้ค่านี้อัตโนมัติ (ถ้าผิดจริง ส่งแล้วกดปักธงแจ้งแอดมินได้)</div></div>` : '';
   } else {
     enableManualDistance('OCR อ่านระยะทางจากรูปไม่ได้');
   }
@@ -4511,9 +4580,14 @@ async function _submitEntryInner(){
     alert('ระบบยังอ่านรูปไม่เสร็จ — รอสักครู่แล้วกดส่งอีกครั้งครับ');
     return;
   }
-  // the AI-read value whenever there is one (field locked); a typed value only when OCR could not read the photo
-  let manualDist = false, dist = pendingAiRead.distance_km;
-  if(dist==null){
+  // the OCR value as read → normal rules (auto-approved when nothing is off). A value the member typed or corrected →
+  // always held for an admin, who compares it with the photo.
+  let manualDist = false, editedFrom = null, dist = pendingAiRead.distance_km;
+  if(dist!=null && distWasEdited()){
+    const typed = distFieldValue();
+    if(!(typed>0 && typed<=1000)){ alert('กรุณากรอกระยะทาง (กม.) ให้ถูกต้อง — หรือกด "↩ ใช้ค่าที่ OCR อ่าน"'); return; }
+    editedFrom = dist; dist = typed;
+  } else if(dist==null){
     const typed = parseFloat(String(document.getElementById('s-dist').value||'').replace(',','.'));
     if(!(typed>0 && typed<=1000)){ alert('ระบบอ่านระยะทางจากรูปไม่ได้ — กรุณาพิมพ์ระยะทางตามที่เห็นในรูป (กม.) แล้วกดส่ง รายการจะรอแอดมินตรวจกับรูป'); return; }
     dist = Math.round(typed*100)/100; manualDist = true;
@@ -4542,6 +4616,10 @@ async function _submitEntryInner(){
   const dateEv = dateEvidence(date);
   if(!dateEv.ok) dateEv.reasons.forEach(r=>flags.push(r));
 
+  if(editedFrom!=null){
+    // the member already overrode the OCR number, so OCR's warnings about ITS number no longer apply — one clear flag instead
+    flags.push(`ผู้ใช้แก้ระยะทางเอง: OCR อ่านได้ ${editedFrom} กม. → แก้เป็น ${dist} กม.` + (pendingAiRead.suggestedDistance ? ` (เวลา×ความเร็วในรูปคำนวณได้ ~${pendingAiRead.suggestedDistance} กม.)` : '') + ' — ตรวจกับรูปก่อนอนุมัติ');
+  } else {
   if(pendingAiRead.risky) flags.push('AI: ตัวเลขอยู่ใกล้ข้อความที่อาจเป็นสถิติสะสม — ' + (pendingAiRead.note||'ตรวจสอบระยะทาง'));
   if(pendingAiRead.implausibleDistance) flags.push('AI: ระยะทางเกิน 300 กม./ครั้ง ' + (pendingAiRead.suggestedDistance ? `และไม่ตรงกับเวลา×ความเร็ว/เพซในรูป (คำนวณได้ประมาณ ${pendingAiRead.suggestedDistance} กม.)` : 'ไม่มีข้อมูลเวลา×ความเร็วยืนยัน') + ' — ตรวจสอบก่อนอนุมัติ');
   else if(pendingAiRead.crossCheckFailed) flags.push('AI: ' + (pendingAiRead.note||'ระยะทางไม่สอดคล้องกับเวลา/ความเร็วในรูป'));
@@ -4549,6 +4627,8 @@ async function _submitEntryInner(){
   if(pendingAiRead.integerOnly) flags.push('AI: ระยะทางที่อ่านได้ ('+pendingAiRead.distance_km+' กม.) เป็นเลขจำนวนเต็มไม่มีทศนิยมและไม่มีเวลา×ความเร็วยืนยัน — ตรวจสอบกับรูปก่อนอนุมัติ');
   if(manualDist) flags.push(`ผู้ใช้พิมพ์ระยะทางเอง ${dist} กม. (${window._manualDistWhy||'OCR อ่านไม่ได้'}) — ตรวจกับรูปก่อนอนุมัติ`);
   if(pendingAiRead.unitUnconfirmed) flags.push('AI: อ่านตัวเลขระยะทางได้แต่ไม่เห็นหน่วย (กม.) ชัดเจนในรูป — ตรวจสอบก่อนอนุมัติ');
+  }
+  if(pendingAiRead.confidence==='low' && editedFrom!=null) flags.push('AI อ่านรูปด้วยความมั่นใจต่ำ');
 
   // likely double-submit of the same activity (same person, type, day and ~same distance)
   const dupe = entries.find(x=>(x.employeeId ? x.employeeId===currentUser.employeeId : x.name===name) && x.type===subType && x.date===date && x.status!=='rejected' && Math.abs(x.distanceKm-dist)<0.1);
@@ -4587,7 +4667,7 @@ async function _submitEntryInner(){
     distanceKm: dist,
     note, consent: true,
     exifDate: pendingExifDate,
-    aiRead: Object.assign({}, pendingAiRead, {shot_date: pendingShotDate, date_rule: dateEv.mode, photo_hash: photoHash||undefined, dupe_of: window._dupeOf||undefined}),
+    aiRead: Object.assign({}, pendingAiRead, {shot_date: pendingShotDate, date_rule: dateEv.mode, photo_hash: photoHash||undefined, dupe_of: window._dupeOf||undefined, user_edited: editedFrom!=null ? {from:editedFrom, to:dist} : undefined}),
     flags,
     communityFlags: [],
     photoUrl: photoUrl||null,
@@ -8136,6 +8216,7 @@ function openDetail(id){
     ${adminMode ? `
       <div style="display:flex; gap:8px; margin-top:12px;">
         <button class="qbtn" style="flex:1; background:var(--panel-2); color:var(--text);" onclick="adminEditDistance('${escAttr(e.id)}')">✎ แก้ระยะ</button>
+        <button class="qbtn" style="flex:1; background:var(--panel-2); color:var(--text);" onclick="adminEditDate('${escAttr(e.id)}')">📅 แก้วันที่</button>
         ${e.status!=='approved' ? `<button class="qbtn approve" style="flex:1;" onclick="decide('${escAttr(e.id)}','approved').then(()=>openDetail('${escAttr(e.id)}'))">✓ อนุมัติ</button>` : ''}
         ${e.status!=='rejected' ? `<button class="qbtn reject" style="flex:1;" onclick="decide('${escAttr(e.id)}','rejected').then(()=>openDetail('${escAttr(e.id)}'))">✕ ปฏิเสธ</button>` : ''}
       </div>` : ''}
@@ -8260,6 +8341,28 @@ async function deleteEntry(id){
 
 /* OCR can misread a number. Admins can correct the distance from the photo; the change is written into the entry's
    flags (who, from → to) so it stays visible, and only the two touched columns are updated. */
+/* admin: fix the activity date (e.g. OCR misread the header and filled the wrong day). Suggests the screenshot's own date. */
+async function adminEditDate(id, preset){
+  const e = entries.find(x=>x.id===id); if(!e) return;
+  const shot = e.aiRead && e.aiRead.shot_date;
+  let v = preset || prompt(`วันที่ทำกิจกรรมที่ถูกต้อง (ปี-เดือน-วัน เช่น 2026-12-17)\nตอนนี้: ${e.date}` + (shot && shot!==e.date ? `\nวันที่แคปหน้าจอ: ${shot}` : ''), (shot && shot!==e.date) ? shot : e.date);
+  if(v===null || v===undefined) return;
+  v = String(v).trim();
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(v) || isNaN(Date.parse(v))){ alert('รูปแบบวันที่ไม่ถูกต้อง — ใช้ ปี-เดือน-วัน เช่น 2026-12-17'); return; }
+  if(v > localDateKey()){ alert('วันที่อยู่ในอนาคต'); return; }
+  if(v < minActivityDate()){ alert(`ระบบรับย้อนหลังได้ถึง ${minActivityDate()} เท่านั้น`); return; }
+  if(v===e.date) return;
+  if(preset && !confirm(`เปลี่ยนวันที่ของรายการนี้จาก ${e.date} เป็น ${v} ?`)) return;
+  const who = currentUser ? `${currentUser.firstName} ${currentUser.lastName}` : 'แอดมิน';
+  const old = e.date, newFlags = (e.flags||[]).concat(`แอดมินแก้วันที่ ${old} → ${v} (โดย ${who})`);
+  try{
+    const {error} = await sb.from('entries').update({date:v, flags:newFlags}).eq('id', id);
+    if(error) throw error;
+  }catch(err){ dbErr('adminEditDate', err); alert(saveFailMsg('บันทึกไม่สำเร็จ — ลองใหม่อีกครั้งครับ')); return; }
+  e.date = v; e.flags = newFlags;
+  render();
+  if(document.getElementById('detail-modal').classList.contains('open')) openDetail(id);
+}
 async function adminEditDistance(id){
   const e = entries.find(x=>x.id===id);
   if(!e) return;
@@ -9326,6 +9429,8 @@ function render(){
           ${e.aiRead ? `<div class="lb-sub">🤖 AI อ่านได้: ${esc(e.aiRead.distance_km??'-')} กม. · วันที่: ${esc(e.aiRead.activity_date||'-')} · มั่นใจ: ${esc(e.aiRead.confidence||'-')}</div>` : ''}
           ${e.aiRead && e.aiRead.suggestedDistance && Math.abs(e.aiRead.suggestedDistance-e.distanceKm)/e.distanceKm>0.03 ? `<div class="lb-sub" style="color:var(--coral);font-weight:700;">💡 ระบบคำนวณจากเวลา×ความเร็ว/เพซในรูปได้ ≈ ${esc(e.aiRead.suggestedDistance)} กม.</div>` : ''}
           ${e.note ? `<div class="lb-sub">โน้ต: ${esc(e.note)}</div>` : ''}
+          ${(()=>{ const sd = e.aiRead && e.aiRead.shot_date;
+            return (sd && sd!==e.date && sd<=localDateKey() && sd>=minActivityDate()) ? `<button class="qbtn" style="width:100%; margin:0 0 8px; background:#FFF1CC; color:#8A5600; border:1px solid #E8A81E; font-weight:700;" onclick="adminEditDate('${escAttr(e.id)}','${escAttr(sd)}')">📅 เปลี่ยนเป็นวันที่แคปหน้าจอ (${esc(sd)})</button>` : ''; })()}
           <div class="queue-actions">
             <button class="qbtn" style="background:var(--panel-2); color:var(--text);" onclick="adminEditDistance('${escAttr(e.id)}')">✎ แก้ระยะ</button>
             <button class="qbtn approve" onclick="decide('${escAttr(e.id)}','approved')">✓ อนุมัติ</button>
