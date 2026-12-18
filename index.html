@@ -72,21 +72,27 @@
   /* bottom nav */
   /* ---- PEADAL TOWN ---- */
   #page-town{padding:0 !important;}
-  #town-wrap{position:relative; width:100%; height:70vh; border-radius:16px; overflow:hidden; background:#2a1840; touch-action:none; user-select:none; -webkit-user-select:none; border:2px solid #E8A81E; box-shadow:0 8px 24px rgba(42,13,64,.25);}
+  body.town-full{overflow:hidden; overscroll-behavior:none;}
+  body.town-full .nav, body.town-full .admin-toggle, body.town-full .ss-mini, body.town-full #global-banner{display:none !important;}
+  @media (max-width:520px){ #town-wrap .tw-title small{display:none;} }
+  body.town-full #page-town.active{position:fixed; left:0; top:0; width:100vw; height:100vh; height:100dvh; z-index:45; margin:0; max-width:none; background:#2a1840;}
+  #page-town:fullscreen{width:100vw; height:100vh;} #page-town:-webkit-full-screen{width:100vw; height:100vh;}
+  #town-wrap{position:relative; width:100%; height:100%; overflow:hidden; background:#2a1840; touch-action:none; user-select:none; -webkit-user-select:none;}
   #town-cv{position:absolute; inset:0; width:100%; height:100%; display:block; transition:opacity .25s;}
   #town-wrap.entering #town-cv{opacity:.15;}
-  .tw-top{position:absolute; left:0; right:0; top:0; display:flex; align-items:flex-start; gap:8px; padding:8px 10px 18px; background:linear-gradient(180deg,rgba(52,20,86,.85),rgba(52,20,86,0)); pointer-events:none;}
+  .tw-top{position:absolute; left:0; right:0; top:0; display:flex; align-items:flex-start; gap:8px; padding:calc(8px + env(safe-area-inset-top)) calc(10px + env(safe-area-inset-right)) 18px calc(10px + env(safe-area-inset-left)); background:linear-gradient(180deg,rgba(52,20,86,.85),rgba(52,20,86,0)); pointer-events:none;}
   .tw-title{flex:1; color:#fff; font-weight:800; font-size:15px; text-shadow:0 2px 0 #2a0f45; line-height:1.2;}
   .tw-title small{display:block; font-weight:500; font-size:11px; opacity:.9;}
   .tw-pill{pointer-events:auto; flex:none; background:rgba(255,248,230,.95); color:#3a1e55; border:2px solid #E8A81E; border-radius:999px; padding:5px 11px; font:inherit; font-size:12px; font-weight:800; cursor:pointer; max-width:58%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
   .tw-btn{height:40px; min-width:40px; border-radius:12px; border:2px solid #E8A81E; background:linear-gradient(180deg,#7a3fb0,#55247f); color:#fff; font:inherit; font-size:17px; font-weight:800; cursor:pointer; box-shadow:0 2px 0 #2a0f45;}
-  .tw-side{position:absolute; right:10px; bottom:64px; display:flex; flex-direction:column; gap:7px;}
-  .tw-chat{position:absolute; left:8px; right:8px; bottom:8px; display:flex; gap:6px; margin:0;}
+  .tw-exit,.tw-fs{pointer-events:auto; flex:none;}
+  .tw-side{position:absolute; right:calc(10px + env(safe-area-inset-right)); bottom:calc(64px + env(safe-area-inset-bottom)); display:flex; flex-direction:column; gap:7px;}
+  .tw-chat{position:absolute; left:calc(8px + env(safe-area-inset-left)); right:calc(8px + env(safe-area-inset-right)); bottom:calc(8px + env(safe-area-inset-bottom)); max-width:640px; display:flex; gap:6px; margin:0;}
   .tw-chat input{flex:1; min-width:0; height:40px; border-radius:12px; border:2px solid #E8A81E; background:rgba(255,248,230,.96); color:#2b1a3f; padding:0 12px; font:inherit; font-size:16px;}
   .tw-send{font-size:14px; padding:0 14px;}
-  .tw-toast{position:absolute; left:50%; top:58px; transform:translateX(-50%); max-width:92%; background:#fff8e6; color:#3a1e55; border:2px solid #E8A81E; border-radius:12px; padding:7px 13px; font-size:13px; font-weight:700; text-align:center; opacity:0; transition:opacity .25s; pointer-events:none; box-shadow:0 6px 16px rgba(0,0,0,.25);}
+  .tw-toast{position:absolute; left:50%; top:calc(62px + env(safe-area-inset-top)); transform:translateX(-50%); max-width:92%; background:#fff8e6; color:#3a1e55; border:2px solid #E8A81E; border-radius:12px; padding:7px 13px; font-size:13px; font-weight:700; text-align:center; opacity:0; transition:opacity .25s; pointer-events:none; box-shadow:0 6px 16px rgba(0,0,0,.25);}
   .tw-toast.on{opacity:1;}
-  .tw-log{position:absolute; left:8px; bottom:56px; width:min(330px,calc(100% - 70px)); max-height:46%; overflow:auto; background:rgba(255,248,230,.97); border:2px solid #E8A81E; border-radius:14px; padding:8px 10px; color:#2b1a3f; font-size:13px; display:none; box-shadow:0 8px 20px rgba(0,0,0,.25);}
+  .tw-log{position:absolute; left:calc(8px + env(safe-area-inset-left)); bottom:calc(56px + env(safe-area-inset-bottom)); width:min(330px,calc(100% - 70px)); max-height:46%; overflow:auto; background:rgba(255,248,230,.97); border:2px solid #E8A81E; border-radius:14px; padding:8px 10px; color:#2b1a3f; font-size:13px; display:none; box-shadow:0 8px 20px rgba(0,0,0,.25);}
   #town-wrap.log-open .tw-log{display:block;}
   .tw-logh{font-weight:800; margin-bottom:6px;} .tw-logh small{display:block; font-weight:500; font-size:11px; opacity:.7;}
   .tw-line{padding:4px 0; border-top:1px dashed rgba(127,63,152,.25); line-height:1.4; overflow-wrap:anywhere;} .tw-line i{font-style:normal; font-size:10.5px; opacity:.55;}
@@ -1180,7 +1186,7 @@ document.addEventListener('DOMContentLoaded', ()=>{
 });
 
 // เวอร์ชันไฟล์นี้ — ขึ้น console ทุกครั้งที่เปิดหน้าเว็บ และโชว์เป็นตัวจางๆ มุมล่างของหน้าแอดมิน ใช้เช็คว่าเว็บที่เปิดอยู่จริงเป็นไฟล์ล่าสุดหรือไม่
-const BUILD_STAMP = '2026-12-18-04';
+const BUILD_STAMP = '2026-12-18-05';
 const MIN_ACTIVITY_DATE = '2026-10-01', MIN_ACTIVITY_TH = '1 ต.ค. 2569';
 /* activities are accepted up to 30 days back (club rule, 25 Nov) — and never before the game's start date above */
 const MAX_BACKDATE_DAYS = 30;
@@ -3313,7 +3319,7 @@ setScene('dashboard');
 
 function goPage(p){
   setScene(p);
-  if(typeof TOWN!=='undefined'){ if(p==='town') setTimeout(()=>TOWN.open(),0); else TOWN.close(); }
+  if(typeof TOWN!=='undefined'){ if(p==='town'){ const from=(document.querySelector('.page.active')||{}).id; setTimeout(()=>TOWN.open(from?from.replace('page-',''):null),0); } else TOWN.close(); }
   document.querySelectorAll('.page').forEach(el=>el.classList.remove('active'));
   document.getElementById('page-'+p).classList.add('active');
   document.querySelectorAll('.nav-item').forEach(el=>el.classList.toggle('active', el.dataset.page===p));
@@ -9773,6 +9779,7 @@ document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState=
    ===================================================================================================================== */
 const TOWN = (()=>{
 const DPR = Math.min(1.5, window.devicePixelRatio||1);
+let RDPR = DPR;   // on-screen canvas resolution; lowered on very large screens so a 4K monitor does not drag
 
 const N = 26, TW = 64, TH = 32;
 const OX = N*TW/2 + 60, OY = 300;
@@ -10697,7 +10704,7 @@ function frame(now){
   if(followHold>0){ followHold-=dt; if(followHold<=0) follow=true; }
   if(follow){ const p=iso(me.gx,me.gy); const tx=p.x-VW/zoom/2, ty=p.y-VH/zoom*.6; camX+=(tx-camX)*Math.min(1,dt*3.5); camY+=(ty-camY)*Math.min(1,dt*3.5); clampCam(); }
 
-  ctx.setTransform(DPR*zoom,0,0,DPR*zoom,-camX*DPR*zoom,-camY*DPR*zoom);
+  ctx.setTransform(RDPR*zoom,0,0,RDPR*zoom,-camX*RDPR*zoom,-camY*RDPR*zoom);
   const vx=Math.max(0,camX), vy=Math.max(0,camY), vw=Math.min(WORLD_W-vx,VW/zoom+2), vh=Math.min(WORLD_H-vy,VH/zoom+2);
   ctx.drawImage(ground,vx*DPR,vy*DPR,vw*DPR,vh*DPR,vx,vy,vw,vh);
   // clouds in the sky
@@ -10728,7 +10735,7 @@ function frame(now){
   PETALS.forEach(pt=>{ pt.x+=pt.vx*dt; pt.y+=pt.vy*dt; pt.r+=dt*2.5; pt.w+=dt*4; if(pt.y>camY+VH/zoom+20||pt.x>camX+VW/zoom+20){ pt.x=camX+rnd()*VW/zoom*.9-40; pt.y=camY-10; }
     ctx.save(); ctx.translate(pt.x+Math.sin(pt.w)*6,pt.y); ctx.rotate(pt.r); ctx.scale(1,Math.abs(Math.sin(pt.w))*.6+.4); ctx.fillStyle='#ffc3dc'; ctx.beginPath(); ctx.ellipse(0,0,4.2,2.4,0,0,7); ctx.fill(); ctx.restore(); });
   // screen-space light & vignette
-  ctx.setTransform(DPR,0,0,DPR,0,0); ctx.drawImage(vign,0,0,VW,VH);
+  ctx.setTransform(RDPR,0,0,RDPR,0,0); ctx.drawImage(vign,0,0,VW,VH);
 }
 
 /* ------------------------------------------------ page, input, public API ------------------------------------------------ */
@@ -10736,13 +10743,18 @@ let wrap=null, cv=null, ctx=null, VW=0, VH=0, zoom=1, camX=0, camY=0, follow=tru
 let toastEl=null, toastT=0;
 function toast(s){ if(!toastEl) return; toastEl.textContent=s; toastEl.classList.add('on'); clearTimeout(toastT); toastT=setTimeout(()=>toastEl.classList.remove('on'),2200); }
 function clampCam(){ camX=Math.max(0,Math.min(WORLD_W-VW/zoom,camX)); camY=Math.max(0,Math.min(WORLD_H-VH/zoom,camY)); }
-function zoomBy(f){ const cx=camX+VW/zoom/2, cy=camY+VH/zoom/2; zoom=Math.max(.5,Math.min(1.9,zoom*f)); camX=cx-VW/zoom/2; camY=cy-VH/zoom/2; clampCam(); }
+function zoomBy(f){ resize.userZoom=true; const cx=camX+VW/zoom/2, cy=camY+VH/zoom/2; zoom=Math.max(.5,Math.min(1.9,zoom*f)); camX=cx-VW/zoom/2; camY=cy-VH/zoom/2; clampCam(); }
 function resize(){
   if(!wrap) return;
-  const top=wrap.getBoundingClientRect().top;
-  wrap.style.height = Math.max(320, innerHeight - Math.max(0,top) - 6) + 'px';
-  VW=wrap.clientWidth; VH=wrap.clientHeight; cv.width=Math.round(VW*DPR); cv.height=Math.round(VH*DPR);
-  if(!resize.z){ zoom=Math.max(.72,Math.min(1.2,VW/520)); resize.z=1; }
+  // the town page is a full-screen layer; on phones the on-screen keyboard shrinks the visual viewport, so follow it
+  const vv=window.visualViewport, page=document.getElementById('page-town');
+  if(page){ page.style.height = (vv ? vv.height : innerHeight)+'px'; page.style.transform = vv && vv.offsetTop ? `translateY(${vv.offsetTop}px)` : ''; }
+  VW=wrap.clientWidth; VH=wrap.clientHeight;
+  RDPR = Math.max(1, Math.min(DPR, Math.sqrt(2600000/Math.max(1,VW*VH))));   // ≤ ~2.6 M canvas pixels
+  cv.width=Math.round(VW*RDPR); cv.height=Math.round(VH*RDPR);
+  const sizeKey=Math.round(VW/50)+'x'+Math.round(VH/50);
+  if(resize.k!==sizeKey && !resize.userZoom){ zoom=Math.max(.6,Math.min(1.25,Math.min(VW/520,VH/760))); }
+  resize.k=sizeKey;
   vign.width=Math.max(1,Math.round(VW/2)); vign.height=Math.max(1,Math.round(VH/2)); const v=vign.getContext('2d'); const gr=v.createRadialGradient(vign.width*.3,vign.height*.15,10,vign.width*.5,vign.height*.55,Math.max(vign.width,vign.height)*.85); gr.addColorStop(0,'rgba(255,236,190,.16)'); gr.addColorStop(.55,'rgba(255,236,190,0)'); gr.addColorStop(1,'rgba(40,10,60,.32)'); v.clearRect(0,0,vign.width,vign.height); v.fillStyle=gr; v.fillRect(0,0,vign.width,vign.height);
   clampCam();
 }
@@ -10751,8 +10763,10 @@ function buildDom(){
   wrap.innerHTML = `
     <canvas id="town-cv" aria-label="แผนที่เมือง PEADAL"></canvas>
     <div class="tw-top">
+      <button type="button" class="tw-btn tw-exit" id="tw-exit" aria-label="ออกจากเมือง">⬅</button>
       <div class="tw-title">🏘 เมือง PEADAL <small>แตะอาคารเพื่อไปแถบนั้น · แตะคนเพื่อดูโปรไฟล์</small></div>
       <button type="button" class="tw-pill" id="tw-net"></button>
+      <button type="button" class="tw-btn tw-fs" id="tw-fs" aria-label="เต็มจอ" style="display:none;">⛶</button>
     </div>
     <div class="tw-toast" id="tw-toast"></div>
     <div class="tw-log" id="tw-log"></div>
@@ -10767,6 +10781,16 @@ function buildDom(){
   document.getElementById('tw-me').onclick=()=>{ follow=true; followHold=0; };
   document.getElementById('tw-logbtn').onclick=()=>{ wrap.classList.toggle('log-open'); renderLog(); };
   document.getElementById('tw-net').onclick=onNetPill;
+  document.getElementById('tw-exit').onclick=()=>exitTown();
+  const fsBtn=document.getElementById('tw-fs');
+  if(fsSupported()) fsBtn.style.display='';
+  fsBtn.onclick=()=>{ if(fsElement()) fsExit(); else fsEnter(); };
+  const onFs=()=>{ fsBtn.textContent = fsElement() ? '🗗' : '⛶'; fsBtn.setAttribute('aria-label', fsElement()?'ออกจากเต็มจอ':'เต็มจอ'); setTimeout(()=>{ if(running) resize(); },120); };
+  document.addEventListener('fullscreenchange', onFs); document.addEventListener('webkitfullscreenchange', onFs);
+  if(window.visualViewport){ visualViewport.addEventListener('resize',()=>{ if(running) resize(); }); visualViewport.addEventListener('scroll',()=>{ if(running) resize(); }); }
+  addEventListener('orientationchange',()=>setTimeout(()=>{ if(running){ resize.userZoom=false; resize(); } },250));
+  addEventListener('keydown',e=>{ if(!running) return; if(e.key==='Escape' && !fsElement()){ if(document.activeElement && document.activeElement.id==='tw-msg') document.activeElement.blur(); else exitTown(); }
+    if((e.key==='+'||e.key==='=') && document.activeElement.id!=='tw-msg') zoomBy(1.2); if(e.key==='-' && document.activeElement.id!=='tw-msg') zoomBy(1/1.2); });
   document.getElementById('tw-chat').onsubmit=e=>{ e.preventDefault(); const i=document.getElementById('tw-msg'); if(sendChat(i.value)) i.value=''; };
   document.getElementById('tw-msg').addEventListener('focus',()=>{ lastInput=Date.now(); if(!channel && currentUser) connect(); });
   const pointers=new Map(); let down=null, pinch=null;
@@ -10796,7 +10820,12 @@ function onTap(wx,wy){
   }
   const g=unIso(wx,wy); if(okT(Math.floor(g.gx),Math.floor(g.gy))){ target=null; follow=true; followHold=0; walkTo(me,g.gx,g.gy); marker={gx:g.gx,gy:g.gy,t:0}; }
 }
-let returnDoor=null;
+let returnDoor=null, prevPage='dashboard';
+const fsElement=()=>document.fullscreenElement||document.webkitFullscreenElement||null;
+const fsSupported=()=>!!(document.fullscreenEnabled||document.webkitFullscreenEnabled);
+function fsEnter(){ const el=document.getElementById('page-town'); try{ const r=(el.requestFullscreen||el.webkitRequestFullscreen).call(el,{navigationUI:'hide'}); if(r&&r.catch) r.catch(()=>toast('เบราว์เซอร์นี้ไม่ยอมให้เต็มจอ')); }catch(e){ toast('เบราว์เซอร์นี้ไม่รองรับเต็มจอ'); } }
+function fsExit(){ try{ const r=(document.exitFullscreen||document.webkitExitFullscreen).call(document); if(r&&r.catch) r.catch(()=>{}); }catch(e){} }
+function exitTown(){ goPage(prevPage && prevPage!=='town' ? prevPage : 'dashboard'); }
 function enter(b){ target=null; me.path=[]; me.vx=me.vy=0; returnDoor=b.door; wrap.classList.add('entering'); setTimeout(()=>{ wrap.classList.remove('entering'); goPage(TAB_OF[b.id]); }, 260); }
 function onNetPill(){
   lastInput=Date.now();
@@ -10850,7 +10879,9 @@ function renderLog(){
     else { try{ localStorage.setItem(muteKey, JSON.stringify(Array.from(new Set([...localMutes(), id])))); }catch(e){} toast('ซ่อนข้อความคนนี้แล้ว (เฉพาะเครื่องคุณ)'); }
     for(let i=LOG.length-1;i>=0;i--) if(LOG[i].id===id) LOG.splice(i,1); renderLog(); });
 }
-function open(){
+function open(from){
+  if(from && from!=='town') prevPage=from;
+  document.body.classList.add('town-full');
   if(!wrap) buildDom();
   if(!built){ paintGround(); buildItems(); POI=POIS(); built=true; }
   syncPeople(); syncScene();
@@ -10862,6 +10893,8 @@ function open(){
   if(!running){ running=true; last=performance.now(); raf=requestAnimationFrame(frame); }
 }
 function close(){
+  document.body.classList.remove('town-full'); if(fsElement()) fsExit();
+  const pg=document.getElementById('page-town'); if(pg){ pg.style.height=''; pg.style.transform=''; }
   running=false; cancelAnimationFrame(raf); clearInterval(syncT);
   if(channel) disconnect('off');
 }
